@@ -1,0 +1,7 @@
+/taskmaster
+/taskmaster.db
+/taskmaster.db-shm
+/taskmaster.db-wal
+*.db
+*.db-shm
+*.db-wal

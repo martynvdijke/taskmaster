@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Taskmaster Points — Admin console</title>
+  <meta name="description" content="Score episodes, import CSVs and manage the cast for Taskmaster Points.">
+  <meta name="theme-color" content="#14110f">
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%2314110f'/%3E%3Ccircle cx='32' cy='32' r='25' fill='none' stroke='%23e0b25c' stroke-opacity='.55'/%3E%3Ctext x='32' y='42' font-family='Georgia,serif' font-size='24' fill='%23e0b25c' text-anchor='middle'%3ETM%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/admin.js" defer></script>
+</head>
+<body class="page page--admin">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-head">
+    <div class="wrap site-head__inner">
+      <a class="brand" href="/" aria-label="Taskmaster Points — home">
+        <span class="brand__seal" aria-hidden="true">TM</span>
+        <span>
+          <span class="brand__word">Taskmaster</span>
+          <span class="brand__sub">Points</span>
+        </span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a class="nav-link" href="/"><span class="nav-link__arrow" aria-hidden="true">←</span> View dashboard</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <div id="admin-boot" class="boot">
+      <span class="spinner" aria-hidden="true"></span>
+      <span>Checking your session…</span>
+    </div>
+
+    <section id="login-view" class="login-view" aria-labelledby="login-title" hidden>
+      <div class="login-card panel">
+        <div class="login-seal" aria-hidden="true">
+          <svg viewBox="0 0 120 120" fill="none" focusable="false">
+            <circle cx="60" cy="60" r="50" stroke="currentColor" stroke-width="1" stroke-dasharray="1 6" opacity=".55"></circle>
+            <circle cx="60" cy="60" r="44" stroke="currentColor" stroke-width="1" opacity=".18"></circle>
+            <g stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M46 34h28v13c0 10-6 16-14 16s-14-6-14-16V34Z"></path>
+              <path d="M46 38H37c0 9 4 14 11 16"></path>
+              <path d="M74 38h9c0 9-4 14-11 16"></path>
+              <path d="M60 63v10"></path>
+              <path d="M51 79h18l3 5H48l3-5Z"></path>
+              <path d="M54 84l-1 5m13-5 1 5"></path>
+            </g>
+          </svg>
+        </div>
+        <p class="eyebrow">Restricted area</p>
+        <h1 id="login-title">The control room</h1>
+        <p class="lede">Scores are written here. Enter the admin password to take the chair.</p>
+
+        <form id="login-form" class="login-form" novalidate>
+          <div class="field">
+            <label for="password">Admin password</label>
+            <input id="password" name="password" type="password" autocomplete="current-password" required aria-describedby="login-error">
+          </div>
+          <p class="form-error" id="login-error" role="alert" hidden></p>
+          <button class="btn btn--block" type="submit" id="login-btn">Sign in</button>
+        </form>
+
+        <p class="login-foot"><a href="/">← Back to the points table</a></p>
+      </div>
+    </section>
+
+    <div id="console-view" hidden>
+      <header class="console-head">
+        <div>
+          <p class="eyebrow">Admin console</p>
+          <h1>Control room</h1>
+          <p class="console-sub">Every change lands on the public board immediately.</p>
+        </div>
+        <div class="console-actions">
+          <button type="button" class="btn btn--ghost btn--sm" id="refresh-btn">Refresh data</button>
+          <button type="button" class="btn btn--ghost btn--sm" id="logout-btn">Sign out</button>
+        </div>
+      </header>
+
+      <div id="console-banner" class="console-banner" role="alert" hidden></div>
+
+      <div class="console-grid">
+        <!-- 01 — score upload -->
+        <section class="panel panel--form" aria-labelledby="scores-title">
+          <div class="panel-head">
+            <span class="panel-index" aria-hidden="true">01</span>
+            <div>
+              <h2 id="scores-title">Score an episode</h2>
+              <p>Stage rows for one episode, then replace that episode’s scores in one atomic step.</p>
+            </div>
+          </div>
+
+          <form id="score-form" class="score-form" novalidate>
+            <div class="field">
+              <label for="upload-episode">Episode</label>
+              <select id="upload-episode"></select>
+            </div>
+            <p class="episode-hint" id="upload-episode-hint">Choose an episode to begin.</p>
+
+            <div class="form-grid">
+              <div class="field span-2">
+                <label for="score-task">Task</label>
+                <select id="score-task"></select>
+              </div>
+
+              <fieldset class="subject-field span-2">
+                <legend>Subject</legend>
+                <div class="radio-row">
+                  <label class="radio"><input type="radio" name="subject-type" value="person" checked> Person</label>
+                  <label class="radio"><input type="radio" name="subject-type" value="team"> Team</label>
+                </div>
+              </fieldset>
+
+              <div class="field">
+                <label for="score-subject" id="score-subject-label">Contestant</label>
+                <select id="score-subject"></select>
+              </div>
+
+              <div class="field">
+                <label for="score-points">Points</label>
+                <input id="score-points" name="points" type="number" step="1" inputmode="numeric" value="5">
+              </div>
+
+              <div class="field span-2 field--action">
+                <button type="submit" class="btn" id="add-row-btn">Add row</button>
+              </div>
+            </div>
+
+            <p class="form-error" id="upload-error" role="alert" hidden></p>
+
+            <div class="draft">
+              <div class="draft-head">
+                <span>Staged scores</span>
+                <span id="draft-count" aria-live="polite">No rows staged.</span>
+              </div>
+              <ul class="draft-list" id="draft-list"></ul>
+            </div>
+
+            <div class="form-actions">
+              <button type="button" class="btn" id="save-scores" disabled>Review &amp; replace scores</button>
+              <button type="button" class="btn btn--ghost btn--sm" id="discard-draft" disabled>Discard rows</button>
+            </div>
+
+            <p class="callout">Saving <strong>replaces every score</strong> for the selected episode, including any scores not staged here. Team scores also count towards each member’s individual total.</p>
+          </form>
+        </section>
+
+        <!-- 02 — CSV import -->
+        <section class="panel panel--form" aria-labelledby="csv-title">
+          <div class="panel-head">
+            <span class="panel-index" aria-hidden="true">02</span>
+            <div>
+              <h2 id="csv-title">Import a CSV</h2>
+              <p>Fastest way to load a whole episode, or a whole series.</p>
+            </div>
+          </div>
+
+          <form id="csv-form" novalidate>
+            <div class="field">
+              <label for="csv-input">CSV data</label>
+              <textarea id="csv-input" name="csv" spellcheck="false" placeholder="person,episode,points&#10;Alice,1,5&#10;Bob,1,3"></textarea>
+            </div>
+
+            <div class="hint-block">
+              <p>A header row is required; column names are case-insensitive. Recognised columns:</p>
+              <p><code>episode</code> or <code>episode number</code> or <code>episode name</code> · <code>points</code> or <code>score</code> · <code>person</code> or <code>person name</code> or <code>contestant</code> · or <code>team</code> / <code>team name</code> · optionally <code>task</code> or <code>task title</code>.</p>
+              <p>Invalid lines are skipped and reported; valid lines are still imported.</p>
+            </div>
+
+            <p class="form-error" id="csv-error" role="alert" hidden></p>
+
+            <div class="form-actions">
+              <button type="submit" class="btn" id="csv-submit">Import scores</button>
+              <button type="button" class="btn btn--ghost btn--sm" id="csv-example">Insert example</button>
+            </div>
+          </form>
+
+          <div id="csv-result" hidden></div>
+        </section>
+
+        <!-- 03 — episodes & tasks -->
+        <section class="panel panel--form" aria-labelledby="episodes-title">
+          <div class="panel-head">
+            <span class="panel-index" aria-hidden="true">03</span>
+            <div>
+              <h2 id="episodes-title">Episodes &amp; tasks</h2>
+              <p>Deleting an episode also deletes its tasks and scores.</p>
+            </div>
+          </div>
+
+          <form id="episode-form" class="inline-form" novalidate>
+            <div class="form-grid">
+              <div class="field">
+                <label for="ep-number">Number <span class="muted">(optional)</span></label>
+                <input id="ep-number" name="number" type="number" min="0" step="1" inputmode="numeric" placeholder="Auto">
+              </div>
+              <div class="field">
+                <label for="ep-date">Played on <span class="muted">(optional)</span></label>
+                <input id="ep-date" name="playedOn" type="date">
+              </div>
+              <div class="field span-2">
+                <label for="ep-name">Episode name</label>
+                <input id="ep-name" name="name" type="text" maxlength="200" required placeholder="e.g. The watermelons">
+              </div>
+            </div>
+            <p class="form-error" id="episodes-error" role="alert" hidden></p>
+            <div class="form-actions">
+              <button type="submit" class="btn btn--sm" id="episode-submit">Add episode</button>
+            </div>
+          </form>
+
+          <ul class="admin-list" id="episode-list"></ul>
+        </section>
+
+        <!-- 04 — people & teams -->
+        <section class="panel panel--form" aria-labelledby="people-title">
+          <div class="panel-head">
+            <span class="panel-index" aria-hidden="true">04</span>
+            <div>
+              <h2 id="people-title">People &amp; teams</h2>
+              <p>Contestants first. Team scores count for every member.</p>
+            </div>
+          </div>
+
+          <form id="person-form" class="inline-form" novalidate>
+            <div class="field">
+              <label for="person-name">New contestant</label>
+              <input id="person-name" name="name" type="text" maxlength="100" required placeholder="Contestant name">
+            </div>
+            <p class="form-error" id="people-error" role="alert" hidden></p>
+            <div class="form-actions">
+              <button type="submit" class="btn btn--sm" id="person-submit">Add person</button>
+            </div>
+          </form>
+
+          <ul class="admin-list" id="people-list"></ul>
+
+          <hr class="sep">
+
+          <form id="team-form" class="inline-form" novalidate>
+            <div class="field">
+              <label for="team-name">New team</label>
+              <input id="team-name" name="name" type="text" maxlength="100" required placeholder="Team name">
+            </div>
+
+            <fieldset class="subject-field">
+              <legend>Members</legend>
+              <div class="check-grid" id="team-members"></div>
+            </fieldset>
+
+            <p class="form-error" id="teams-error" role="alert" hidden></p>
+
+            <div class="form-actions">
+              <button type="submit" class="btn btn--sm" id="team-submit">Add team</button>
+            </div>
+          </form>
+
+          <ul class="admin-list" id="teams-list"></ul>
+        </section>
+
+        <!-- 05 — existing scores -->
+        <section class="panel panel--form panel--wide" aria-labelledby="ledger-title">
+          <div class="panel-head">
+            <span class="panel-index" aria-hidden="true">05</span>
+            <div>
+              <h2 id="ledger-title">Existing scores</h2>
+              <p>Remove a single score without touching the rest of the episode.</p>
+            </div>
+          </div>
+
+          <div class="ledger-head">
+            <div class="field">
+              <label for="ledger-episode">Episode</label>
+              <select id="ledger-episode"></select>
+            </div>
+            <p class="hint" id="ledger-count">No episode selected.</p>
+          </div>
+
+          <p class="form-error" id="ledger-error" role="alert" hidden></p>
+          <div class="list-scroll" id="ledger-list" role="region" aria-label="Existing scores" tabindex="0"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-foot">
+    <div class="wrap site-foot__inner">
+      <p>Taskmaster Points · Admin console</p>
+      <p><a href="/">Points table</a></p>
+    </div>
+  </footer>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <dialog class="dialog" id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <form method="dialog">
+      <div class="dialog__body">
+        <h2 id="confirm-title">Confirm</h2>
+        <p id="confirm-message"></p>
+      </div>
+      <div class="dialog__actions">
+        <button type="submit" class="btn btn--ghost" value="cancel">Cancel</button>
+        <button type="submit" class="btn btn--danger-solid" id="confirm-ok" value="confirm">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

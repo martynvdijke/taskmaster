@@ -1,0 +1,44 @@
+version: '3'
+
+tasks:
+  default:
+    desc: List available tasks
+    cmds:
+      - task --list
+
+  build:
+    desc: Build the static Go binary
+    cmds:
+      - CGO_ENABLED=0 go build -o taskmaster .
+
+  run:
+    desc: Run the server locally
+    cmds:
+      - go run .
+
+  dev:
+    desc: Run with hot reload (requires air)
+    cmds:
+      - air
+
+  test:
+    desc: Run Go tests
+    cmds:
+      - go test ./...
+
+  lint:
+    desc: Run go vet and check formatting
+    cmds:
+      - go vet ./...
+      - test -z "$(gofmt -l .)"
+
+  docker-build:
+    desc: Build the production container image
+    cmds:
+      - docker build -t taskmaster:local .
+
+  clean:
+    desc: Remove build artifacts and local database
+    cmds:
+      - rm -f taskmaster
+      - rm -f taskmaster.db taskmaster.db-wal taskmaster.db-shm
