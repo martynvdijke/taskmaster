@@ -375,7 +375,7 @@ function renderTeamsSection(state) {
     const width = entry.points > 0 ? Math.max(2, (entry.points / scale) * 100) : 0;
 
     return `
-      <article class="team-card${winner ? ' is-winner' : ''}">
+      <article class="team-card${winner ? ' is-winner' : ''}${entry.points < 0 ? ' is-negative' : ''}">
         <div class="team-card__top">
           <span class="sr-only">Rank ${rank}${tied ? ', tied' : ''}.</span>
           <span class="team-rank" aria-hidden="true">${rank}${tied ? '=' : ''}</span>
@@ -424,9 +424,10 @@ function renderLegendItems(state) {
       ? `background:repeating-linear-gradient(90deg, ${color} 0 4px, transparent 4px 6px)`
       : `background:${color}`;
     return `
-      <button type="button" class="legend-item" data-person="${person.id}" aria-pressed="true">
+      <button type="button" class="legend-item" data-person="${person.id}" aria-pressed="true"
+              aria-label="${esc(person.name || 'Unnamed')}: ${formatPoints(total)} points">
         <span class="legend-swatch" style="${swatchStyle}" aria-hidden="true"></span>
-        <span class="legend-name">${esc(person.name || 'Unnamed')}</span>
+        <span class="legend-name" title="${esc(person.name || 'Unnamed')}">${esc(person.name || 'Unnamed')}</span>
         <span class="legend-total">${formatPoints(total)}</span>
       </button>
     `;
@@ -1108,12 +1109,12 @@ function renderScoreTable(state, episode, scores) {
           ${row.type === 'person'
             ? `<span class="person-dot" style="background:${row.color}" aria-hidden="true"></span>`
             : '<span class="person-dot" style="background:transparent;box-shadow:inset 0 0 0 1px #e0b25c" aria-hidden="true"></span>'}
-          <span>${esc(row.name)}</span>
+          <span title="${esc(row.name)}">${esc(row.name)}</span>
           ${row.type === 'team' ? '<span class="tag-team">Team</span>' : ''}
         </span>
       </th>
       ${cells}
-      <td class="row-total">${formatPoints(row.total)}</td>
+      <td class="row-total${row.total < 0 ? ' is-neg' : ''}">${formatPoints(row.total)}</td>
     </tr>`;
   };
 
@@ -1176,7 +1177,9 @@ async function loadState() {
     pageState.data = normalizeState(payload);
     render();
   } catch (error) {
-    const message = error && error.message ? error.message : 'The scoreboard could not be loaded.';
+    const message = error instanceof TypeError
+      ? 'Could not reach the server. Check your connection and try again.'
+      : (error && error.message ? error.message : 'The scoreboard could not be loaded.');
     dashboard.innerHTML = `
       <div class="panel empty-state error-panel">
         <h2>The scoreboard is missing</h2>

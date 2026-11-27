@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -722,5 +723,394 @@ func TestErrorsAreJSON(t *testing.T) {
 	status, data, _ = e.request("POST", "/api/admin/people", map[string]string{"name": "Dup"})
 	if status != http.StatusConflict {
 		t.Errorf("duplicate name = %d, want 409 (%s)", status, data)
+	}
+}
+
+func pngFixture(size int) []byte {
+	data := make([]byte, size)
+	copy(data, []byte("\x89PNG\r\n\x1a\n"))
+	return data
+}
+
+func (e *env) uploadWithField(path, field string, payload []byte) (int, []byte, http.Header) {
+	e.t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	part, err := mw.CreateFormFile(field, "photo.png")
+	if err != nil {
+		e.t.Fatalf("create form file: %v", err)
+	}
+	if _, err := part.Write(payload); err != nil {
+		e.t.Fatalf("write form file: %v", err)
+	}
+	if err := mw.Close(); err != nil {
+		e.t.Fatalf("close multipart writer: %v", err)
+	}
+	req, err := http.NewRequest("POST", e.srv.URL+path, &buf)
+	if err != nil {
+		e.t.Fatalf("new upload request: %v", err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if e.auth != nil {
+		req.AddCookie(e.auth)
+	}
+	resp, err := e.client.Do(req)
+	if err != nil {
+		e.t.Fatalf("upload %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		e.t.Fatalf("read upload response: %v", err)
+	}
+	return resp.StatusCode, body, resp.Header
+}
+
+func (e *env) upload(path string, payload []byte) (int, []byte, http.Header) {
+	e.t.Helper()
+	return e.uploadWithField(path, "photo", payload)
+}
+
+func (e *env) uploadRaw(path, contentType string, payload []byte) (int, []byte) {
+	e.t.Helper()
+	req, err := http.NewRequest("POST", e.srv.URL+path, bytes.NewReader(payload))
+	if err != nil {
+		e.t.Fatalf("new raw request: %v", err)
+	}
+	req.Header.Set("Content-Type", contentType)
+	if e.auth != nil {
+		req.AddCookie(e.auth)
+	}
+	resp, err := e.client.Do(req)
+	if err != nil {
+		e.t.Fatalf("raw upload %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		e.t.Fatalf("read raw response: %v", err)
+	}
+	return resp.StatusCode, body
+}
+
+func (e *env) getWithHeaders(path, ifNoneMatch string) (int, http.Header, []byte) {
+	e.t.Helper()
+	req, err := http.NewRequest("GET", e.srv.URL+path, nil)
+	if err != nil {
+		e.t.Fatalf("new get request: %v", err)
+	}
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
+	if e.auth != nil {
+		req.AddCookie(e.auth)
+	}
+	resp, err := e.client.Do(req)
+	if err != nil {
+		e.t.Fatalf("get %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		e.t.Fatalf("read get response: %v", err)
+	}
+	return resp.StatusCode, resp.Header, body
+}
+
+func personInState(t *testing.T, st store.State, id int64) store.Person {
+	t.Helper()
+	for _, p := range st.People {
+		if p.ID == id {
+			return p
+		}
+	}
+	t.Fatalf("person %d missing from state", id)
+	return store.Person{}
+}
+
+func teamInState(t *testing.T, st store.State, id int64) store.Team {
+	t.Helper()
+	for _, team := range st.Teams {
+		if team.ID == id {
+			return team
+		}
+	}
+	t.Fatalf("team %d missing from state", id)
+	return store.Team{}
+}
+
+func TestPhotoUploadStateAndServing(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+
+	alice := e.createPerson("Alice")
+	bob := e.createPerson("Bob")
+	reds := e.createTeam("Reds", alice)
+
+	st := e.state()
+	for _, id := range []int64{alice, bob} {
+		if got := personInState(t, st, id).PhotoURL; got != "" {
+			t.Errorf("person %d photoUrl before upload = %q, want empty", id, got)
+		}
+	}
+	if got := teamInState(t, st, reds).PhotoURL; got != "" {
+		t.Errorf("team photoUrl before upload = %q, want empty", got)
+	}
+
+	data := pngFixture(256)
+	status, body, _ := e.upload(fmt.Sprintf("/api/admin/people/%d/photo", alice), data)
+	if status != http.StatusOK {
+		t.Fatalf("upload person photo = %d, want 200 (%s)", status, body)
+	}
+	var person store.Person
+	if err := json.Unmarshal(body, &person); err != nil {
+		t.Fatalf("decode upload response: %v (%s)", err, body)
+	}
+	wantPersonURL := fmt.Sprintf("/api/photos/person/%d", alice)
+	if person.ID != alice || person.Name != "Alice" || person.PhotoURL != wantPersonURL {
+		t.Errorf("upload response = %+v, want Alice with photoUrl %s", person, wantPersonURL)
+	}
+
+	st = e.state()
+	if got := personInState(t, st, alice).PhotoURL; got != wantPersonURL {
+		t.Errorf("state person photoUrl = %q, want %s", got, wantPersonURL)
+	}
+	if got := personInState(t, st, bob).PhotoURL; got != "" {
+		t.Errorf("state bob photoUrl = %q, want empty", got)
+	}
+	if got := teamInState(t, st, reds).PhotoURL; got != "" {
+		t.Errorf("state team photoUrl = %q, want empty", got)
+	}
+
+	status, hdr, got := e.getWithHeaders(wantPersonURL, "")
+	if status != http.StatusOK {
+		t.Fatalf("GET photo = %d, want 200", status)
+	}
+	if ct := hdr.Get("Content-Type"); ct != "image/png" {
+		t.Errorf("Content-Type = %q, want image/png", ct)
+	}
+	if cc := hdr.Get("Cache-Control"); cc != "public, max-age=300" {
+		t.Errorf("Cache-Control = %q, want public, max-age=300", cc)
+	}
+	etag := hdr.Get("ETag")
+	if etag == "" {
+		t.Fatal("ETag header is empty")
+	}
+	if !bytes.Equal(got, data) {
+		t.Errorf("photo body differs: got %d bytes, want %d", len(got), len(data))
+	}
+
+	status, _, got = e.getWithHeaders(wantPersonURL, etag)
+	if status != http.StatusNotModified {
+		t.Errorf("conditional GET = %d, want 304", status)
+	}
+	if len(got) != 0 {
+		t.Errorf("304 body = %d bytes, want empty", len(got))
+	}
+	status, _, _ = e.getWithHeaders(wantPersonURL, "W/"+etag)
+	if status != http.StatusNotModified {
+		t.Errorf("weak conditional GET = %d, want 304", status)
+	}
+	status, _, _ = e.getWithHeaders(wantPersonURL, `"stale"`)
+	if status != http.StatusOK {
+		t.Errorf("mismatched ETag GET = %d, want 200", status)
+	}
+
+	// Team has no photo yet: 404 JSON.
+	status, _, body = e.getWithHeaders(fmt.Sprintf("/api/photos/team/%d", reds), "")
+	if status != http.StatusNotFound {
+		t.Fatalf("team photo without upload = %d, want 404", status)
+	}
+	if got := decodeBody[map[string]string](t, body); got["error"] != "not found" {
+		t.Errorf("team 404 body = %q, want not found", got["error"])
+	}
+
+	// Unknown person and unknown kind are 404; bad id is 400.
+	status, _, _ = e.getWithHeaders("/api/photos/person/9999", "")
+	if status != http.StatusNotFound {
+		t.Errorf("unknown person photo = %d, want 404", status)
+	}
+	status, _, _ = e.getWithHeaders("/api/photos/band/1", "")
+	if status != http.StatusNotFound {
+		t.Errorf("unknown kind = %d, want 404", status)
+	}
+	status, _, _ = e.getWithHeaders("/api/photos/person/nope", "")
+	if status != http.StatusBadRequest {
+		t.Errorf("bad photo id = %d, want 400", status)
+	}
+}
+
+func TestTeamPhotoUploadAndPatch(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+
+	alice := e.createPerson("Alice")
+	reds := e.createTeam("Reds", alice)
+	data := pngFixture(64)
+	wantURL := fmt.Sprintf("/api/photos/team/%d", reds)
+
+	status, body, _ := e.upload(fmt.Sprintf("/api/admin/teams/%d/photo", reds), data)
+	if status != http.StatusOK {
+		t.Fatalf("upload team photo = %d, want 200 (%s)", status, body)
+	}
+	var team store.Team
+	if err := json.Unmarshal(body, &team); err != nil {
+		t.Fatalf("decode team response: %v", err)
+	}
+	if team.ID != reds || team.PhotoURL != wantURL || len(team.MemberIDs) != 1 {
+		t.Errorf("team upload response = %+v, want photoUrl %s and 1 member", team, wantURL)
+	}
+
+	st := e.state()
+	if got := teamInState(t, st, reds).PhotoURL; got != wantURL {
+		t.Errorf("state team photoUrl = %q, want %s", got, wantURL)
+	}
+
+	// A PATCH response keeps the photo URL.
+	status, body, _ = e.request("PATCH", fmt.Sprintf("/api/admin/teams/%d", reds), map[string]any{"name": "Blues"})
+	if status != http.StatusOK {
+		t.Fatalf("patch team = %d (%s)", status, body)
+	}
+	if got := decodeBody[store.Team](t, body); got.PhotoURL != wantURL || got.Name != "Blues" {
+		t.Errorf("patched team = %+v, want Blues with photoUrl %s", got, wantURL)
+	}
+
+	status, hdr, got := e.getWithHeaders(wantURL, "")
+	if status != http.StatusOK || hdr.Get("Content-Type") != "image/png" || !bytes.Equal(got, data) {
+		t.Errorf("team photo GET = %d type %q bytes match %v", status, hdr.Get("Content-Type"), bytes.Equal(got, data))
+	}
+}
+
+func TestPhotoUploadValidation(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+
+	alice := e.createPerson("Alice")
+	photoPath := fmt.Sprintf("/api/admin/people/%d/photo", alice)
+	servePath := fmt.Sprintf("/api/photos/person/%d", alice)
+
+	// Non-image payload.
+	status, body, _ := e.upload(photoPath, []byte("this is definitely not an image"))
+	if status != http.StatusBadRequest {
+		t.Fatalf("non-image upload = %d, want 400 (%s)", status, body)
+	}
+	if got := decodeBody[map[string]string](t, body); got["error"] != "unsupported image type" {
+		t.Errorf("error = %q, want unsupported image type", got["error"])
+	}
+
+	// Missing file field.
+	status, body, _ = e.uploadWithField(photoPath, "file", pngFixture(32))
+	if status != http.StatusBadRequest {
+		t.Errorf("missing photo field = %d, want 400 (%s)", status, body)
+	}
+
+	// Not multipart at all.
+	status, body = e.uploadRaw(photoPath, "application/json", []byte(`{"photo":"x"}`))
+	if status != http.StatusBadRequest {
+		t.Errorf("non-multipart upload = %d, want 400 (%s)", status, body)
+	}
+	if got := decodeBody[map[string]string](t, body); got["error"] != "invalid multipart form" {
+		t.Errorf("error = %q, want invalid multipart form", got["error"])
+	}
+
+	// Over 2 MiB.
+	oversized := pngFixture(maxPhotoBytes + 1)
+	status, body, _ = e.upload(photoPath, oversized)
+	if status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized upload = %d, want 413 (%s)", status, body)
+	}
+	if got := decodeBody[map[string]string](t, body); got["error"] != "photo too large" {
+		t.Errorf("error = %q, want photo too large", got["error"])
+	}
+
+	// Exactly 2 MiB is accepted.
+	status, body, _ = e.upload(photoPath, pngFixture(maxPhotoBytes))
+	if status != http.StatusOK {
+		t.Errorf("2 MiB upload = %d, want 200 (%s)", status, body)
+	}
+
+	// Unknown entity.
+	status, body, _ = e.upload("/api/admin/people/9999/photo", pngFixture(32))
+	if status != http.StatusNotFound {
+		t.Errorf("upload for unknown person = %d, want 404 (%s)", status, body)
+	}
+
+	// Unauthenticated upload.
+	saved := e.auth
+	e.auth = nil
+	status, body, _ = e.upload(photoPath, pngFixture(32))
+	e.auth = saved
+	if status != http.StatusUnauthorized {
+		t.Errorf("unauthenticated upload = %d, want 401 (%s)", status, body)
+	}
+
+	// Rejected uploads never stored anything for Bob (untouched) and Alice kept
+	// her valid 2 MiB photo.
+	status, _, _ = e.getWithHeaders(servePath, "")
+	if status != http.StatusOK {
+		t.Errorf("stored photo after valid upload = %d, want 200", status)
+	}
+}
+
+func TestPhotoDelete(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+
+	alice := e.createPerson("Alice")
+	reds := e.createTeam("Reds", alice)
+	personPhoto := fmt.Sprintf("/api/admin/people/%d/photo", alice)
+	personServe := fmt.Sprintf("/api/photos/person/%d", alice)
+	teamPhoto := fmt.Sprintf("/api/admin/teams/%d/photo", reds)
+
+	if status, body, _ := e.upload(personPhoto, pngFixture(32)); status != http.StatusOK {
+		t.Fatalf("upload person photo = %d (%s)", status, body)
+	}
+	if status, body, _ := e.upload(teamPhoto, pngFixture(32)); status != http.StatusOK {
+		t.Fatalf("upload team photo = %d (%s)", status, body)
+	}
+
+	status, body, _ := e.request("DELETE", personPhoto, nil)
+	if status != http.StatusNoContent {
+		t.Fatalf("delete person photo = %d, want 204 (%s)", status, body)
+	}
+	status, _, _ = e.getWithHeaders(personServe, "")
+	if status != http.StatusNotFound {
+		t.Errorf("photo after delete = %d, want 404", status)
+	}
+	if got := personInState(t, e.state(), alice).PhotoURL; got != "" {
+		t.Errorf("state photoUrl after delete = %q, want empty", got)
+	}
+
+	// Deleting again on an existing person is a no-op success.
+	status, _, _ = e.request("DELETE", personPhoto, nil)
+	if status != http.StatusNoContent {
+		t.Errorf("second delete = %d, want 204", status)
+	}
+	// Unknown entity is 404.
+	status, _, _ = e.request("DELETE", "/api/admin/people/9999/photo", nil)
+	if status != http.StatusNotFound {
+		t.Errorf("delete unknown person photo = %d, want 404", status)
+	}
+	status, _, _ = e.request("DELETE", "/api/admin/teams/9999/photo", nil)
+	if status != http.StatusNotFound {
+		t.Errorf("delete unknown team photo = %d, want 404", status)
+	}
+
+	// Team photo deletes cleanly too.
+	status, _, _ = e.request("DELETE", teamPhoto, nil)
+	if status != http.StatusNoContent {
+		t.Errorf("delete team photo = %d, want 204", status)
+	}
+	if got := teamInState(t, e.state(), reds).PhotoURL; got != "" {
+		t.Errorf("team state photoUrl after delete = %q, want empty", got)
+	}
+
+	// Unauthenticated delete is rejected.
+	saved := e.auth
+	e.auth = nil
+	status, _, _ = e.request("DELETE", personPhoto, nil)
+	e.auth = saved
+	if status != http.StatusUnauthorized {
+		t.Errorf("unauthenticated delete = %d, want 401", status)
 	}
 }

@@ -579,7 +579,7 @@ function renderTeamMembers() {
     host.innerHTML = state.people.map((person) => `
       <label class="check">
         <input type="checkbox" name="team-member" value="${person.id}"${A.teamChecked.has(person.id) ? ' checked' : ''}>
-        <span>${esc(person.name || 'Unnamed')}</span>
+        <span title="${esc(person.name || 'Unnamed')}">${esc(person.name || 'Unnamed')}</span>
       </label>
     `).join('');
   }
@@ -896,9 +896,12 @@ async function saveEpisodeScores() {
 
   const existing = A.state.scores.filter((score) => score.episodeId === episode.id).length;
   const count = A.draft.length;
+  const existingPart = existing
+    ? `This deletes all ${existing} existing ${existing === 1 ? 'score' : 'scores'} for ${episodeLabel(episode)} and writes ${count} staged ${count === 1 ? 'score' : 'scores'}.`
+    : `This writes ${count} staged ${count === 1 ? 'score' : 'scores'} to ${episodeLabel(episode)}. There are no existing scores to delete.`;
   const confirmed = await confirmAction({
     title: `Replace scores for Episode ${episode.number}?`,
-    message: `This deletes all ${existing} existing ${existing === 1 ? 'score' : 'scores'} for ${episodeLabel(episode)} and writes ${count} staged ${count === 1 ? 'score' : 'scores'}. It cannot be undone.`,
+    message: `${existingPart} It cannot be undone.`,
     confirmLabel: 'Replace scores'
   });
   if (!confirmed) return;
@@ -977,10 +980,14 @@ async function importCsv() {
 
     input.value = '';
     renderCsvResult(A.csvResult);
-    toast(
-      `${created} ${created === 1 ? 'score' : 'scores'} imported${skipped.length ? `, ${skipped.length} ${skipped.length === 1 ? 'line' : 'lines'} skipped` : ''}.`,
-      'success'
-    );
+    const skippedNote = skipped.length
+      ? `, ${skipped.length} ${skipped.length === 1 ? 'line' : 'lines'} skipped`
+      : '';
+    if (created > 0) {
+      toast(`${created} ${created === 1 ? 'score' : 'scores'} imported${skippedNote}.`, 'success');
+    } else {
+      toast(`No scores imported${skippedNote}. Check the report below.`, 'error');
+    }
     await refreshAfterMutation('CSV import');
   } catch (error) {
     report('csv-error', error);
@@ -1541,7 +1548,6 @@ function bindEvents() {
   }
 
   window.addEventListener('beforeunload', (event) => {
-    if (!A.authed) return;
     const csv = $('csv-input');
     if (A.draft.length || (csv && csv.value.trim())) {
       event.preventDefault();

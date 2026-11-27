@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/csv"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -9,6 +11,9 @@ import (
 
 	"taskmaster/internal/store"
 )
+
+// maxPhotoBytes is the largest accepted photo upload (2 MiB).
+const maxPhotoBytes = 2 << 20
 
 // ---------- state ----------
 
@@ -540,4 +545,165 @@ func recordLine(r *csv.Reader, input string) int {
 		off = int64(len(input))
 	}
 	return 1 + strings.Count(input[:off], "\n")
+}
+
+// ---------- photos ----------
+
+// handleGetPhoto serves stored person/team photos publicly with a short cache
+// lifetime and a validator derived from id and size.
+func (s *Server) handleGetPhoto(w http.ResponseWriter, r *http.Request) {
+	kind := r.PathValue("kind")
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid id")
+		return
+	}
+	var (
+		mime string
+		data []byte
+	)
+	switch kind {
+	case "person":
+		mime, data, err = s.st.GetPersonPhoto(id)
+	case "team":
+		mime, data, err = s.st.GetTeamPhoto(id)
+	default:
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	etag := fmt.Sprintf("%q", fmt.Sprintf("%s-%d-%d", kind, id, len(data)))
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	if inm := r.Header.Get("If-None-Match"); inm != "" && etagMatches(inm, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", mime)
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(data); err != nil {
+		return
+	}
+}
+
+// etagMatches reports whether an If-None-Match header covers etag.
+func etagMatches(header, etag string) bool {
+	for _, candidate := range strings.Split(header, ",") {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "*" || candidate == etag || candidate == "W/"+etag {
+			return true
+		}
+	}
+	return false
+}
+
+// readPhotoUpload validates the multipart "photo" field and sniffs its type.
+// It writes the error response itself and reports ok=false on failure.
+func (s *Server) readPhotoUpload(w http.ResponseWriter, r *http.Request) (data []byte, mime string, ok bool) {
+	const formOverhead = 1 << 20
+	r.Body = http.MaxBytesReader(w, r.Body, maxPhotoBytes+formOverhead)
+	if err := r.ParseMultipartForm(maxPhotoBytes); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "photo too large")
+			return nil, "", false
+		}
+		writeError(w, http.StatusBadRequest, "invalid multipart form")
+		return nil, "", false
+	}
+	defer r.MultipartForm.RemoveAll()
+
+	file, _, err := r.FormFile("photo")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "photo file is required")
+		return nil, "", false
+	}
+	defer file.Close()
+
+	data, err = io.ReadAll(io.LimitReader(file, maxPhotoBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid multipart form")
+		return nil, "", false
+	}
+	if len(data) > maxPhotoBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "photo too large")
+		return nil, "", false
+	}
+	mime = http.DetectContentType(data)
+	switch mime {
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
+	default:
+		writeError(w, http.StatusBadRequest, "unsupported image type")
+		return nil, "", false
+	}
+	return data, mime, true
+}
+
+func (s *Server) handleUploadPersonPhoto(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	data, mime, ok := s.readPhotoUpload(w, r)
+	if !ok {
+		return
+	}
+	if err := s.st.SetPersonPhoto(id, mime, data); err != nil {
+		respondError(w, err)
+		return
+	}
+	p, err := s.st.GetPerson(id)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleUploadTeamPhoto(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	data, mime, ok := s.readPhotoUpload(w, r)
+	if !ok {
+		return
+	}
+	if err := s.st.SetTeamPhoto(id, mime, data); err != nil {
+		respondError(w, err)
+		return
+	}
+	t, err := s.st.GetTeam(id)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
+func (s *Server) handleDeletePersonPhoto(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if err := s.st.ClearPersonPhoto(id); err != nil {
+		respondError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleDeleteTeamPhoto(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if err := s.st.ClearTeamPhoto(id); err != nil {
+		respondError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

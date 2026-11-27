@@ -682,6 +682,10 @@ a:hover {
   white-space: nowrap;
 }
 
+.team-card.is-negative .team-points {
+  color: var(--danger);
+}
+
 .team-members {
   margin: 7px 0 12px;
   color: var(--muted);
@@ -1074,6 +1078,10 @@ a:hover {
 .row-total {
   color: var(--gold-bright) !important;
   font-weight: 700;
+}
+
+.row-total.is-neg {
+  color: var(--danger) !important;
 }
 
 .subject-cell {

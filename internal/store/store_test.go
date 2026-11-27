@@ -1,8 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -196,3 +199,163 @@ func TestEpisodeAutoNumberAndPatch(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+func TestPersonPhotoRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	p, err := s.CreatePerson(ctx, "Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.GetPersonPhoto(p.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetPersonPhoto without photo = %v, want ErrNotFound", err)
+	}
+
+	data := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3}
+	if err := s.SetPersonPhoto(p.ID, "image/png", data); err != nil {
+		t.Fatalf("SetPersonPhoto: %v", err)
+	}
+	mime, got, err := s.GetPersonPhoto(p.ID)
+	if err != nil {
+		t.Fatalf("GetPersonPhoto: %v", err)
+	}
+	if mime != "image/png" || !bytes.Equal(got, data) {
+		t.Errorf("GetPersonPhoto = %q, %v; want image/png, %v", mime, got, data)
+	}
+
+	wantURL := "/api/photos/person/" + strconv.FormatInt(p.ID, 10)
+	people, err := s.ListPeople(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(people) != 1 || people[0].PhotoURL != wantURL {
+		t.Errorf("ListPeople photoUrl = %+v, want %s", people, wantURL)
+	}
+	one, err := s.GetPerson(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.PhotoURL != wantURL || one.Name != "Alice" {
+		t.Errorf("GetPerson = %+v, want name Alice photoUrl %s", one, wantURL)
+	}
+
+	if err := s.ClearPersonPhoto(p.ID); err != nil {
+		t.Fatalf("ClearPersonPhoto: %v", err)
+	}
+	if _, _, err := s.GetPersonPhoto(p.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("GetPersonPhoto after clear = %v, want ErrNotFound", err)
+	}
+	if err := s.ClearPersonPhoto(p.ID); err != nil {
+		t.Errorf("second ClearPersonPhoto = %v, want nil (idempotent)", err)
+	}
+	one, err = s.GetPerson(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.PhotoURL != "" {
+		t.Errorf("photoUrl after clear = %q, want empty", one.PhotoURL)
+	}
+
+	if err := s.SetPersonPhoto(9999, "image/png", data); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SetPersonPhoto unknown = %v, want ErrNotFound", err)
+	}
+	if _, _, err := s.GetPersonPhoto(9999); !errors.Is(err, ErrNotFound) {
+		t.Errorf("GetPersonPhoto unknown = %v, want ErrNotFound", err)
+	}
+	if err := s.ClearPersonPhoto(9999); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ClearPersonPhoto unknown = %v, want ErrNotFound", err)
+	}
+}
+
+func TestTeamPhotoRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	alice, err := s.CreatePerson(ctx, "Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	team, err := s.CreateTeam(ctx, "The Reds", []int64{alice.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.GetTeamPhoto(team.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetTeamPhoto without photo = %v, want ErrNotFound", err)
+	}
+
+	data := []byte{0xff, 0xd8, 0xff, 0xe0, 4, 5, 6}
+	if err := s.SetTeamPhoto(team.ID, "image/jpeg", data); err != nil {
+		t.Fatalf("SetTeamPhoto: %v", err)
+	}
+	mime, got, err := s.GetTeamPhoto(team.ID)
+	if err != nil {
+		t.Fatalf("GetTeamPhoto: %v", err)
+	}
+	if mime != "image/jpeg" || !bytes.Equal(got, data) {
+		t.Errorf("GetTeamPhoto = %q, %v; want image/jpeg, %v", mime, got, data)
+	}
+
+	wantURL := "/api/photos/team/" + strconv.FormatInt(team.ID, 10)
+	teams, err := s.ListTeams(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(teams) != 1 || teams[0].PhotoURL != wantURL || len(teams[0].MemberIDs) != 1 {
+		t.Errorf("ListTeams = %+v, want photoUrl %s and one member", teams, wantURL)
+	}
+	one, err := s.GetTeam(team.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.PhotoURL != wantURL || one.Name != "The Reds" {
+		t.Errorf("GetTeam = %+v, want name The Reds photoUrl %s", one, wantURL)
+	}
+
+	if err := s.ClearTeamPhoto(team.ID); err != nil {
+		t.Fatalf("ClearTeamPhoto: %v", err)
+	}
+	if _, _, err := s.GetTeamPhoto(team.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("GetTeamPhoto after clear = %v, want ErrNotFound", err)
+	}
+	if err := s.ClearTeamPhoto(team.ID); err != nil {
+		t.Errorf("second ClearTeamPhoto = %v, want nil (idempotent)", err)
+	}
+	if err := s.SetTeamPhoto(9999, "image/png", data); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SetTeamPhoto unknown = %v, want ErrNotFound", err)
+	}
+	if err := s.ClearTeamPhoto(9999); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ClearTeamPhoto unknown = %v, want ErrNotFound", err)
+	}
+}
+
+func TestMigrateWithoutPhotoColumns(t *testing.T) {
+	// Opening twice must tolerate the additive ALTER TABLE statements.
+	path := filepath.Join(t.TempDir(), "repeat.db")
+	ctx := context.Background()
+
+	first, err := Open(path)
+	if err != nil {
+		t.Fatalf("first open: %v", err)
+	}
+	p, err := first.CreatePerson(ctx, "Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte{0x89, 'P', 'N', 'G'}
+	if err := first.SetPersonPhoto(p.ID, "image/png", data); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := Open(path)
+	if err != nil {
+		t.Fatalf("second open (repeat migration): %v", err)
+	}
+	defer second.Close()
+	if _, got, err := second.GetPersonPhoto(p.ID); err != nil || !bytes.Equal(got, data) {
+		t.Errorf("photo after reopen = %v, %v; want %v", got, err, data)
+	}
+}

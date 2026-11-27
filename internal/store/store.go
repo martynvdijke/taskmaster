@@ -34,8 +34,9 @@ func conflict(msg string) error { return &ConflictError{Msg: msg} }
 
 // Person is an individual competitor.
 type Person struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	PhotoURL string `json:"photoUrl"`
 }
 
 // Team is a named group of people.
@@ -43,6 +44,7 @@ type Team struct {
 	ID        int64   `json:"id"`
 	Name      string  `json:"name"`
 	MemberIDs []int64 `json:"memberIds"`
+	PhotoURL  string  `json:"photoUrl"`
 }
 
 // Task is a scored task belonging to one episode.
@@ -204,7 +206,73 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
+	// Additive columns for people/team photos. ALTER TABLE ADD COLUMN fails
+	// with "duplicate column name" on repeat, so check first.
+	columns := []struct {
+		table  string
+		column string
+		ddl    string
+	}{
+		{"person", "photo_mime", "TEXT NOT NULL DEFAULT ''"},
+		{"person", "photo_data", "BLOB"},
+		{"team", "photo_mime", "TEXT NOT NULL DEFAULT ''"},
+		{"team", "photo_data", "BLOB"},
+	}
+	for _, c := range columns {
+		if err := s.ensureColumn(c.table, c.column, c.ddl); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// ensureColumn adds a column when it does not exist yet.
+func (s *Store) ensureColumn(table, column, ddl string) error {
+	rows, err := s.db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return fmt.Errorf("migrate %s: %w", table, err)
+	}
+	found := false
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			ctype     string
+			notnull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dfltValue, &pk); err != nil {
+			rows.Close()
+			return fmt.Errorf("migrate %s: %w", table, err)
+		}
+		if name == column {
+			found = true
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("migrate %s: %w", table, err)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("migrate %s: %w", table, err)
+	}
+	if found {
+		return nil
+	}
+	if _, err := s.db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + ddl); err != nil {
+		return fmt.Errorf("migrate %s.%s: %w", table, column, err)
+	}
+	return nil
+}
+
+// personPhotoURL is the public path serving a person's photo.
+func personPhotoURL(id int64) string {
+	return fmt.Sprintf("/api/photos/person/%d", id)
+}
+
+// teamPhotoURL is the public path serving a team's photo.
+func teamPhotoURL(id int64) string {
+	return fmt.Sprintf("/api/photos/team/%d", id)
 }
 
 // validateName trims and validates a person/team name.
@@ -223,7 +291,7 @@ func validateName(raw string) (string, error) {
 
 // ListPeople returns people ordered by id.
 func (s *Store) ListPeople(ctx context.Context) ([]Person, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name FROM person ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, (photo_mime <> '') FROM person ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -231,12 +299,34 @@ func (s *Store) ListPeople(ctx context.Context) ([]Person, error) {
 	out := []Person{}
 	for rows.Next() {
 		var p Person
-		if err := rows.Scan(&p.ID, &p.Name); err != nil {
+		var hasPhoto bool
+		if err := rows.Scan(&p.ID, &p.Name, &hasPhoto); err != nil {
 			return nil, err
+		}
+		if hasPhoto {
+			p.PhotoURL = personPhotoURL(p.ID)
 		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// GetPerson returns one person, including its photo URL when set.
+func (s *Store) GetPerson(id int64) (Person, error) {
+	var p Person
+	var hasPhoto bool
+	err := s.db.QueryRow(`SELECT id, name, (photo_mime <> '') FROM person WHERE id = ?`, id).
+		Scan(&p.ID, &p.Name, &hasPhoto)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Person{}, ErrNotFound
+	}
+	if err != nil {
+		return Person{}, err
+	}
+	if hasPhoto {
+		p.PhotoURL = personPhotoURL(p.ID)
+	}
+	return p, nil
 }
 
 // CreatePerson inserts a person.
@@ -276,7 +366,15 @@ func (s *Store) UpdatePerson(ctx context.Context, id int64, rawName string) (Per
 	if n == 0 {
 		return Person{}, ErrNotFound
 	}
-	return Person{ID: id, Name: name}, nil
+	p := Person{ID: id, Name: name}
+	hasPhoto, err := s.personHasPhoto(id)
+	if err != nil {
+		return Person{}, err
+	}
+	if hasPhoto {
+		p.PhotoURL = personPhotoURL(id)
+	}
+	return p, nil
 }
 
 // DeletePerson deletes a person and cascades memberships and scores.
@@ -288,7 +386,7 @@ func (s *Store) DeletePerson(ctx context.Context, id int64) error {
 
 // ListTeams returns teams with member ids, ordered by id.
 func (s *Store) ListTeams(ctx context.Context) ([]Team, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name FROM team ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, (photo_mime <> '') FROM team ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -297,8 +395,12 @@ func (s *Store) ListTeams(ctx context.Context) ([]Team, error) {
 	byID := map[int64]int{}
 	for rows.Next() {
 		var t Team
-		if err := rows.Scan(&t.ID, &t.Name); err != nil {
+		var hasPhoto bool
+		if err := rows.Scan(&t.ID, &t.Name, &hasPhoto); err != nil {
 			return nil, err
+		}
+		if hasPhoto {
+			t.PhotoURL = teamPhotoURL(t.ID)
 		}
 		t.MemberIDs = []int64{}
 		byID[t.ID] = len(teams)
@@ -366,7 +468,8 @@ func (s *Store) UpdateTeam(ctx context.Context, id int64, rawName *string, membe
 	defer tx.Rollback()
 
 	var name string
-	if err := tx.QueryRowContext(ctx, `SELECT name FROM team WHERE id = ?`, id).Scan(&name); err != nil {
+	var hasPhoto bool
+	if err := tx.QueryRowContext(ctx, `SELECT name, (photo_mime <> '') FROM team WHERE id = ?`, id).Scan(&name, &hasPhoto); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Team{}, ErrNotFound
 		}
@@ -397,12 +500,139 @@ func (s *Store) UpdateTeam(ctx context.Context, id int64, rawName *string, membe
 	if err := tx.Commit(); err != nil {
 		return Team{}, err
 	}
-	return Team{ID: id, Name: name, MemberIDs: members}, nil
+	t := Team{ID: id, Name: name, MemberIDs: members}
+	if hasPhoto {
+		t.PhotoURL = teamPhotoURL(id)
+	}
+	return t, nil
+}
+
+// GetTeam returns one team with its members and photo URL when set.
+func (s *Store) GetTeam(id int64) (Team, error) {
+	var t Team
+	var hasPhoto bool
+	err := s.db.QueryRow(`SELECT id, name, (photo_mime <> '') FROM team WHERE id = ?`, id).
+		Scan(&t.ID, &t.Name, &hasPhoto)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Team{}, ErrNotFound
+	}
+	if err != nil {
+		return Team{}, err
+	}
+	members, err := teamMembers(context.Background(), s.db, id)
+	if err != nil {
+		return Team{}, err
+	}
+	t.MemberIDs = members
+	if hasPhoto {
+		t.PhotoURL = teamPhotoURL(t.ID)
+	}
+	return t, nil
 }
 
 // DeleteTeam deletes a team and cascades memberships and scores.
 func (s *Store) DeleteTeam(ctx context.Context, id int64) error {
 	return s.deleteOne(ctx, `DELETE FROM team WHERE id = ?`, id)
+}
+
+// ---------- Photos ----------
+
+// SetPersonPhoto stores a person's photo bytes and detected MIME type.
+func (s *Store) SetPersonPhoto(id int64, mime string, data []byte) error {
+	return s.setPhoto(`UPDATE person SET photo_mime = ?, photo_data = ? WHERE id = ?`, id, mime, data)
+}
+
+// ClearPersonPhoto removes a person's photo. It is idempotent for an existing
+// person and returns ErrNotFound for an unknown id.
+func (s *Store) ClearPersonPhoto(id int64) error {
+	return s.clearPhoto(`UPDATE person SET photo_mime = '', photo_data = NULL WHERE id = ?`, id)
+}
+
+// GetPersonPhoto returns the stored MIME type and bytes. ErrNotFound means the
+// person does not exist or has no photo.
+func (s *Store) GetPersonPhoto(id int64) (string, []byte, error) {
+	return s.getPhoto(`SELECT photo_mime, photo_data FROM person WHERE id = ?`, id)
+}
+
+// SetTeamPhoto stores a team's photo bytes and detected MIME type.
+func (s *Store) SetTeamPhoto(id int64, mime string, data []byte) error {
+	return s.setPhoto(`UPDATE team SET photo_mime = ?, photo_data = ? WHERE id = ?`, id, mime, data)
+}
+
+// ClearTeamPhoto removes a team's photo. It is idempotent for an existing team
+// and returns ErrNotFound for an unknown id.
+func (s *Store) ClearTeamPhoto(id int64) error {
+	return s.clearPhoto(`UPDATE team SET photo_mime = '', photo_data = NULL WHERE id = ?`, id)
+}
+
+// GetTeamPhoto returns the stored MIME type and bytes. ErrNotFound means the
+// team does not exist or has no photo.
+func (s *Store) GetTeamPhoto(id int64) (string, []byte, error) {
+	return s.getPhoto(`SELECT photo_mime, photo_data FROM team WHERE id = ?`, id)
+}
+
+func (s *Store) setPhoto(query string, id int64, mime string, data []byte) error {
+	res, err := s.db.Exec(query, mime, data, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) clearPhoto(query string, id int64) error {
+	res, err := s.db.Exec(query, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) getPhoto(query string, id int64) (string, []byte, error) {
+	var mime string
+	var data []byte
+	err := s.db.QueryRow(query, id).Scan(&mime, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, ErrNotFound
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	if mime == "" || len(data) == 0 {
+		return "", nil, ErrNotFound
+	}
+	return mime, data, nil
+}
+
+func (s *Store) personHasPhoto(id int64) (bool, error) {
+	var has bool
+	err := s.db.QueryRow(`SELECT (photo_mime <> '') FROM person WHERE id = ?`, id).Scan(&has)
+	if err != nil {
+		return false, err
+	}
+	return has, nil
+}
+
+func (s *Store) teamHasPhoto(id int64) (bool, error) {
+	var has bool
+	err := s.db.QueryRow(`SELECT (photo_mime <> '') FROM team WHERE id = ?`, id).Scan(&has)
+	if err != nil {
+		return false, err
+	}
+	return has, nil
 }
 
 type queryExecer interface {

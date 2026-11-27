@@ -47,6 +47,7 @@ func (s *Server) routes() {
 
 	m.HandleFunc("GET /healthz", s.handleHealth)
 	m.HandleFunc("GET /api/state", s.handleState)
+	m.HandleFunc("GET /api/photos/{kind}/{id}", s.handleGetPhoto)
 
 	// Public auth endpoints (session is always answerable, login is the entry).
 	m.HandleFunc("POST /api/admin/login", s.handleLogin)
@@ -58,10 +59,14 @@ func (s *Server) routes() {
 	m.Handle("POST /api/admin/people", s.requireAuth(http.HandlerFunc(s.handleCreatePerson)))
 	m.Handle("PATCH /api/admin/people/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdatePerson)))
 	m.Handle("DELETE /api/admin/people/{id}", s.requireAuth(http.HandlerFunc(s.handleDeletePerson)))
+	m.Handle("POST /api/admin/people/{id}/photo", s.requireAuth(http.HandlerFunc(s.handleUploadPersonPhoto)))
+	m.Handle("DELETE /api/admin/people/{id}/photo", s.requireAuth(http.HandlerFunc(s.handleDeletePersonPhoto)))
 
 	m.Handle("POST /api/admin/teams", s.requireAuth(http.HandlerFunc(s.handleCreateTeam)))
 	m.Handle("PATCH /api/admin/teams/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateTeam)))
 	m.Handle("DELETE /api/admin/teams/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteTeam)))
+	m.Handle("POST /api/admin/teams/{id}/photo", s.requireAuth(http.HandlerFunc(s.handleUploadTeamPhoto)))
+	m.Handle("DELETE /api/admin/teams/{id}/photo", s.requireAuth(http.HandlerFunc(s.handleDeleteTeamPhoto)))
 
 	m.Handle("POST /api/admin/episodes", s.requireAuth(http.HandlerFunc(s.handleCreateEpisode)))
 	m.Handle("PATCH /api/admin/episodes/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateEpisode)))
