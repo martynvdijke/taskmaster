@@ -5,3 +5,12 @@
 *.db
 *.db-shm
 *.db-wal
+
+# Node / Playwright
+/node_modules/
+/test-results/
+/playwright-report/
+/e2e/test-results/
+/e2e/playwright-report/
+/blob-report/
+/playwright/.cache/

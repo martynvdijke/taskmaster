@@ -1,0 +1,19 @@
+# The Docker build copies the whole tree into the Go builder stage; keep the
+# Node/Playwright tooling and local artifacts out of the image context.
+.git
+.github
+.gitignore
+node_modules
+e2e
+test-results
+playwright-report
+blob-report
+playwright
+taskmaster
+taskmaster.db
+taskmaster.db-shm
+taskmaster.db-wal
+*.db
+*.db-shm
+*.db-wal
+docs
