@@ -165,6 +165,7 @@
             <div class="form-actions">
               <button type="button" class="btn" id="save-scores" disabled>Review &amp; replace scores</button>
               <button type="button" class="btn btn--ghost btn--sm" id="discard-draft" disabled>Discard rows</button>
+              <button type="button" class="btn btn--ghost btn--sm undo-btn" id="undo-btn" hidden>Undo last change</button>
             </div>
 
             <p class="callout">Saving <strong>replaces only the tasks you stage here</strong>. Every other task in the episode keeps its scores; a row with no task replaces the episode’s general scores. Team scores also count towards each member’s individual total.</p>
@@ -378,6 +379,88 @@
               </form>
             </div>
           </div>
+        </section>
+
+        <!-- 07 — backups -->
+        <section class="panel panel--form" aria-labelledby="backups-title" id="backups-panel" hidden>
+          <div class="panel-head">
+            <span class="panel-index" aria-hidden="true">07</span>
+            <div>
+              <h2 id="backups-title">Backups</h2>
+              <p>Snapshots of the database file. Take one before a big change, or download an older copy.</p>
+            </div>
+          </div>
+
+          <div class="backup-toolbar">
+            <button type="button" class="btn btn--sm" id="backup-now">Back up now</button>
+            <p class="hint" id="backups-hint">Newest first. Older snapshots are pruned automatically.</p>
+          </div>
+
+          <p class="form-error" id="backups-error" role="alert" hidden></p>
+          <ul class="backup-list" id="backup-list"></ul>
+        </section>
+
+        <!-- 08 — ranking tie-break -->
+        <section class="panel panel--form" aria-labelledby="ranking-title" id="ranking-panel" hidden>
+          <div class="panel-head">
+            <span class="panel-index" aria-hidden="true">08</span>
+            <div>
+              <h2 id="ranking-title">Ranking tie-break</h2>
+              <p>How the public board orders players who are level on points.</p>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="tiebreak-select">When scores are level</label>
+            <select id="tiebreak-select">
+              <option value="wins">Episode wins come first</option>
+              <option value="name">Alphabetical by name</option>
+            </select>
+          </div>
+          <p class="hint" id="tiebreak-status">Saving updates the public board straight away.</p>
+          <p class="form-error" id="ranking-error" role="alert" hidden></p>
+        </section>
+
+        <!-- 09 — export & import -->
+        <section class="panel panel--form panel--wide" aria-labelledby="data-title" id="data-panel" hidden>
+          <div class="panel-head">
+            <span class="panel-index" aria-hidden="true">09</span>
+            <div>
+              <h2 id="data-title">Export &amp; import</h2>
+              <p>A full JSON copy of the board: cast, episodes, scores and settings.</p>
+            </div>
+          </div>
+
+          <div class="settings-grid">
+            <div class="setting-block" id="export-block">
+              <h3>Export</h3>
+              <p class="setting-lede">One file with everything. Keep it somewhere you can find it again.</p>
+              <div class="form-actions">
+                <button type="button" class="btn btn--ghost btn--sm" id="export-json">Export JSON</button>
+              </div>
+              <p class="hint" id="export-status">Nothing exported yet.</p>
+            </div>
+
+            <div class="setting-block" id="import-block">
+              <h3>Import</h3>
+              <p class="setting-lede">Replaces everything with the file you choose. Nothing is merged.</p>
+              <div class="field">
+                <label for="import-file">Export file</label>
+                <input id="import-file" type="file" accept="application/json,.json">
+              </div>
+              <div class="import-summary" id="import-summary" hidden></div>
+              <label class="check check--block" id="import-confirm-wrap" hidden>
+                <input type="checkbox" id="import-confirm">
+                <span>I understand this replaces the whole board.</span>
+              </label>
+              <p class="form-error" id="import-error" role="alert" hidden></p>
+              <div class="form-actions">
+                <button type="button" class="btn btn--danger" id="import-submit" disabled>Replace the board</button>
+              </div>
+            </div>
+          </div>
+
+          <p class="callout">Import is a full replace: people, teams, episodes, tasks, scores and settings all come from the file. Export first if you are not sure.</p>
         </section>
       </div>
     </div>

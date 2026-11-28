@@ -16,6 +16,7 @@ const DASHES = ['7 4', '2 4', '11 5'];
 const PHOTO_VERSION = Date.now().toString(36);
 
 const pageState = {
+  mode: 'board',
   data: null,
   selectedEpisodeId: null,
   standingsView: 'both',
@@ -103,6 +104,18 @@ function initials(name) {
   return (first + last).toUpperCase();
 }
 
+function prefersReducedMotion() {
+  return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+const CLOCK_FORMAT = new Intl.DateTimeFormat('en-GB', {
+  hour: '2-digit', minute: '2-digit', second: '2-digit'
+});
+
+function formatClock(date) {
+  return CLOCK_FORMAT.format(date || new Date());
+}
+
 /* ---------- photos + avatars ---------- */
 
 function photoSrc(url) {
@@ -180,6 +193,45 @@ function computeRanked(entries, valueKey) {
     entry.rank = rank;
   });
   return entries;
+}
+
+function emptyRecord() {
+  return { episodesScored: 0, firsts: 0, currentStreak: 0, bestStreak: 0 };
+}
+
+/* Turns one row per episode into the secondary record shown on the board:
+   episodes scored, episode wins, the current run of scoring episodes and the
+   best run on record. Everything is derived from the public scores. */
+function recordStats(rowsById) {
+  const stats = new Map();
+  for (const [id, rows] of rowsById) {
+    const played = rows.filter((row) => row.seen);
+    const record = emptyRecord();
+    record.episodesScored = played.length;
+
+    const bestPoints = played.reduce((max, row) => Math.max(max, row.points), 0);
+    if (bestPoints > 0) {
+      record.firsts = played.filter((row) => row.points === bestPoints).length;
+    }
+
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      if (rows[index].seen && rows[index].points > 0) record.currentStreak += 1;
+      else break;
+    }
+
+    let run = 0;
+    for (const row of rows) {
+      if (row.seen && row.points > 0) {
+        run += 1;
+        record.bestStreak = Math.max(record.bestStreak, run);
+      } else {
+        run = 0;
+      }
+    }
+
+    stats.set(id, record);
+  }
+  return stats;
 }
 
 function deriveFromScores(people, teams, episodes, scores) {
@@ -261,21 +313,33 @@ function deriveFromScores(people, teams, episodes, scores) {
   const teamSeries = [];
   const episodeDistribution = [];
   const teamEpisodeDistribution = [];
+  const personRecord = new Map(people.map((person) => [person.id, []]));
+  const teamRecord = new Map(teams.map((team) => [team.id, []]));
 
   for (const episode of orderedEpisodes) {
     const personEp = new Map(people.map((person) => [person.id, 0]));
     const teamEp = new Map(teams.map((team) => [team.id, 0]));
+    const personSeen = new Set();
+    const teamSeen = new Set();
 
     for (const score of byEpisode.get(episode.id) || []) {
       if (score.teamId != null && membersByTeam.has(score.teamId)) {
         teamEp.set(score.teamId, teamEp.get(score.teamId) + score.points);
+        teamSeen.add(score.teamId);
         for (const personId of membersByTeam.get(score.teamId)) {
-          if (personEp.has(personId)) personEp.set(personId, personEp.get(personId) + score.points);
+          if (personEp.has(personId)) {
+            personEp.set(personId, personEp.get(personId) + score.points);
+            personSeen.add(personId);
+          }
         }
       } else if (score.personId != null && personEp.has(score.personId)) {
         personEp.set(score.personId, personEp.get(score.personId) + score.points);
+        personSeen.add(score.personId);
         for (const teamId of teamsByPerson.get(score.personId) || []) {
-          if (teamEp.has(teamId)) teamEp.set(teamId, teamEp.get(teamId) + score.points);
+          if (teamEp.has(teamId)) {
+            teamEp.set(teamId, teamEp.get(teamId) + score.points);
+            teamSeen.add(teamId);
+          }
         }
       }
     }
@@ -285,6 +349,11 @@ function deriveFromScores(people, teams, episodes, scores) {
       const gained = personEp.get(person.id) || 0;
       cumulativePerson.set(person.id, (cumulativePerson.get(person.id) || 0) + gained);
       personDistribution[String(person.id)] = gained;
+      personRecord.get(person.id).push({
+        episodeId: episode.id,
+        points: gained,
+        seen: personSeen.has(person.id)
+      });
     }
     const personCumulative = {};
     for (const person of people) {
@@ -296,6 +365,11 @@ function deriveFromScores(people, teams, episodes, scores) {
       const gained = teamEp.get(team.id) || 0;
       cumulativeTeam.set(team.id, (cumulativeTeam.get(team.id) || 0) + gained);
       teamDistribution[String(team.id)] = gained;
+      teamRecord.get(team.id).push({
+        episodeId: episode.id,
+        points: gained,
+        seen: teamSeen.has(team.id)
+      });
     }
     const teamCumulative = {};
     for (const team of teams) {
@@ -313,6 +387,15 @@ function deriveFromScores(people, teams, episodes, scores) {
     episodeDistribution.push({ ...meta, points: personDistribution });
     teamSeries.push({ ...meta, points: teamCumulative });
     teamEpisodeDistribution.push({ ...meta, points: teamDistribution });
+  }
+
+  const personStats = recordStats(personRecord);
+  const teamStats = recordStats(teamRecord);
+  for (const entry of individuals) {
+    Object.assign(entry, personStats.get(entry.personId) || emptyRecord());
+  }
+  for (const entry of teamEntries) {
+    Object.assign(entry, teamStats.get(entry.teamId) || emptyRecord());
   }
 
   return {
@@ -374,6 +457,7 @@ function normalizeState(raw) {
     : [];
 
   const derived = deriveFromScores(people, teams, episodes, scores);
+  mergeServerLeaderboard(derived.leaderboard, source.leaderboard);
 
   return {
     people,
@@ -386,6 +470,43 @@ function normalizeState(raw) {
     episodeDistribution: derived.episodeDistribution,
     teamEpisodeDistribution: derived.teamEpisodeDistribution
   };
+}
+
+/* The server is the source of truth for ordering (it owns the tie-break
+   setting) and for the record fields when it sends them. Everything it does
+   not send stays as derived from the scores. */
+function mergeServerLeaderboard(leaderboard, raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const apply = (list, rawList, idKey) => {
+    if (!Array.isArray(rawList)) return;
+
+    const rawById = new Map();
+    const order = new Map();
+    rawList.forEach((entry, index) => {
+      if (!entry || typeof entry !== 'object') return;
+      const id = num(entry[idKey]);
+      if (!Number.isFinite(id)) return;
+      rawById.set(id, entry);
+      if (!order.has(id)) order.set(id, index);
+    });
+
+    for (const entry of list) {
+      const serverEntry = rawById.get(entry[idKey]);
+      if (!serverEntry) continue;
+      for (const key of ['firsts', 'currentStreak', 'episodesScored', 'bestStreak']) {
+        if (serverEntry[key] == null) continue;
+        const value = Number(serverEntry[key]);
+        if (Number.isFinite(value)) entry[key] = value;
+      }
+    }
+
+    if (!list.length || list.some((entry) => !order.has(entry[idKey]))) return;
+    list.sort((a, b) => order.get(a[idKey]) - order.get(b[idKey]));
+    computeRanked(list, list[0].totalPoints != null ? 'totalPoints' : 'points');
+  };
+
+  apply(leaderboard.individuals, source.individuals, 'personId');
+  apply(leaderboard.teams, source.teams, 'teamId');
 }
 
 /* ---------- render: hero + page ---------- */
@@ -607,6 +728,26 @@ function scoredEpisodeCount(state) {
   ).length;
 }
 
+/* One restrained line of secondary numbers: appearances, wins, the current
+   run, and the best run only when it beats the current one. */
+function recordLine(entry, options = {}) {
+  const scored = num(entry.episodesScored);
+  const firsts = num(entry.firsts);
+  const streak = num(entry.currentStreak);
+  const best = num(entry.bestStreak);
+  if (!scored && !firsts && !streak) return '';
+
+  const parts = [];
+  if (scored) parts.push(`<span><b>${scored}</b> ${scored === 1 ? 'episode' : 'episodes'}</span>`);
+  if (firsts) parts.push(`<span><b>${firsts}</b> ${firsts === 1 ? 'win' : 'wins'}</span>`);
+  if (streak > 1) parts.push(`<span class="record__streak"><b>${streak}</b> in a row</span>`);
+  if (best > streak && best > 1) parts.push(`<span class="record__best">best ${best}</span>`);
+
+  const classes = ['record'];
+  if (options.cream) classes.push('record--cream');
+  return `<p class="${classes.join(' ')}" aria-label="Record">${parts.join(' <span aria-hidden="true">·</span> ')}</p>`;
+}
+
 function renderTeamBoard(state) {
   const entries = state.leaderboard.teams;
   const personPoints = new Map(state.leaderboard.individuals.map((entry) => [entry.personId, entry.points]));
@@ -638,6 +779,8 @@ function renderTeamBoard(state) {
     const memberPills = members.length
       ? `<ul class="member-list">${members.map((person) => `
           <li class="member-row">
+            <button type="button" class="row-open" data-profile-person="${person.id}"
+                    aria-label="Open profile for ${esc(person.name || 'Unnamed contestant')}"></button>
             ${avatarMarkup(person.name, person.photoUrl, { color: personColor(state, person.id) })}
             <span class="member-row__name">${esc(person.name || 'Unnamed contestant')}</span>
             <span class="member-row__pts">${formatPoints(personPoints.get(person.id) || 0)}<small> pts</small></span>
@@ -668,6 +811,7 @@ function renderTeamBoard(state) {
           <span class="metric"><b>${formatDecimal(average)}</b> avg / ep</span>
           <span class="metric">${gain ? `<b>${formatSigned(gain.value)}</b> E${esc(gain.episodeNumber)}` : '<b>—</b> no points yet'}</span>
         </div>
+        ${recordLine(entry, { cream: true })}
 
         <div class="rank-bar" aria-hidden="true"><div class="rank-bar__fill" style="width:${width.toFixed(2)}%"></div></div>
         ${memberPills}
@@ -709,6 +853,8 @@ function renderIndividualBoard(state) {
 
     return `
       <li class="rank-row rank-row--rich${winner ? ' is-winner' : ''}${entry.points < 0 ? ' is-negative' : ''}">
+        <button type="button" class="row-open" data-profile-person="${entry.personId}"
+                aria-label="Open profile for ${esc(name)}"></button>
         <span class="rank-num" aria-hidden="true">${rank}${tied ? '=' : ''}</span>
         <span class="sr-only">Rank ${rank}${tied ? ', tied' : ''}.</span>
         <div class="rank-body">
@@ -719,6 +865,7 @@ function renderIndividualBoard(state) {
             ${team ? `<span class="team-badge">${esc(team.name)}</span>` : '<span class="team-badge team-badge--none">No team</span>'}
           </div>
           ${latestDistribution.length ? `<div class="ep-pills" aria-label="Points by episode">${pills}</div>` : ''}
+          ${recordLine(entry)}
           <div class="rank-bar" aria-hidden="true"><div class="rank-bar__fill" style="width:${width.toFixed(2)}%"></div></div>
         </div>
         <div class="rank-points">${formatPoints(entry.points)}<small>pts</small></div>
@@ -1586,6 +1733,9 @@ function renderEpisodeScorecard(state, episodes) {
         <button type="button" class="icon-btn" id="ep-next" aria-label="Next episode">→</button>
       </div>
       <p class="episode-meta" id="episode-meta"></p>
+      <a class="btn btn--ghost btn--sm recap-open" id="episode-recap-link" href="/?recap=${selected}">
+        Recap <span aria-hidden="true">→</span>
+      </a>
     </div>
     <div id="episode-body"></div>
   `;
@@ -1647,6 +1797,9 @@ function renderBreakdown(state) {
 
   const select = document.getElementById('episode-select');
   if (select) select.value = String(episode.id);
+
+  const recapLink = document.getElementById('episode-recap-link');
+  if (recapLink) recapLink.href = `/?recap=${episode.id}`;
 
   const index = episodes.findIndex((entry) => entry.id === episode.id);
   const previous = document.getElementById('ep-prev');
@@ -1996,35 +2149,59 @@ function renderHistory(state) {
 
 /* ---------- loading ---------- */
 
+async function fetchState() {
+  const response = await fetch('/api/state', {
+    headers: { Accept: 'application/json' },
+    credentials: 'same-origin',
+    cache: 'no-store'
+  });
+
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const message = payload && payload.error
+      ? payload.error
+      : `The server answered with ${response.status}.`;
+    throw new Error(message);
+  }
+
+  return normalizeState(payload);
+}
+
 async function loadState() {
   const dashboard = document.getElementById('dashboard');
   if (!dashboard) return;
 
   try {
-    const response = await fetch('/api/state', {
-      headers: { Accept: 'application/json' },
-      credentials: 'same-origin',
-      cache: 'no-store'
-    });
-
-    let payload = null;
-    try {
-      payload = await response.json();
-    } catch (error) {
-      payload = null;
+    pageState.data = await fetchState();
+    if (pageState.mode === 'live') {
+      startLive(pageState.data);
+      setLiveStatus(true);
+    } else if (pageState.mode === 'recap') {
+      renderRecap(pageState.data);
+    } else {
+      render();
     }
-
-    if (!response.ok) {
-      const message = payload && payload.error ? payload.error : `The server answered with ${response.status}.`;
-      throw new Error(message);
-    }
-
-    pageState.data = normalizeState(payload);
-    render();
   } catch (error) {
     const message = error instanceof TypeError
       ? 'Could not reach the server. Check your connection and try again.'
       : (error && error.message ? error.message : 'The scoreboard could not be loaded.');
+
+    if (pageState.mode === 'live') {
+      showLiveError(message);
+      return;
+    }
+
+    if (pageState.mode === 'recap') {
+      dashboard.innerHTML = recapMissing(message);
+      return;
+    }
+
     dashboard.innerHTML = `
       <div class="panel empty-state error-panel">
         <h2>The scoreboard is missing</h2>
@@ -2042,6 +2219,843 @@ async function loadState() {
       });
     }
   }
+}
+
+/* ---------- player profiles ---------- */
+
+const overlayState = {
+  personId: null,
+  pushed: false,
+  lastFocus: null
+};
+
+function profileDialog() {
+  let dialog = document.getElementById('profile-dialog');
+  if (dialog) return dialog;
+
+  dialog = document.createElement('dialog');
+  dialog.id = 'profile-dialog';
+  dialog.className = 'profile-dialog';
+  dialog.setAttribute('aria-labelledby', 'profile-name');
+  document.body.appendChild(dialog);
+
+  dialog.addEventListener('click', (event) => {
+    if (event.target.closest('.profile-close') || event.target === dialog) {
+      dialog.close();
+    }
+  });
+
+  dialog.addEventListener('close', () => {
+    const url = new URL(window.location.href);
+    const wasOpen = overlayState.personId != null;
+    overlayState.personId = null;
+    document.documentElement.classList.remove('is-modal');
+
+    if (overlayState.lastFocus && document.contains(overlayState.lastFocus)) {
+      overlayState.lastFocus.focus({ preventScroll: true });
+    }
+    overlayState.lastFocus = null;
+
+    if (!wasOpen || !url.searchParams.has('player')) return;
+    if (overlayState.pushed) {
+      overlayState.pushed = false;
+      window.history.back();
+    } else {
+      url.searchParams.delete('player');
+      window.history.replaceState(window.history.state, '', url);
+    }
+  });
+
+  return dialog;
+}
+
+function onHistoryPop() {
+  if (pageState.mode !== 'board') return;
+  const player = new URLSearchParams(window.location.search).get('player');
+  const dialog = document.getElementById('profile-dialog');
+
+  if (player) {
+    overlayState.pushed = true;
+    openProfile(num(player), { push: false, focus: false });
+    return;
+  }
+
+  if (dialog && dialog.open) {
+    overlayState.pushed = false;
+    dialog.close();
+  }
+}
+
+function openProfile(personId, options = {}) {
+  const state = pageState.data;
+  if (!state || !personId) return;
+
+  const entry = state.leaderboard.individuals.find((item) => item.personId === personId);
+  if (!entry) return;
+
+  const dialog = profileDialog();
+  const shouldFocus = options.focus !== false;
+
+  if (options.push && !overlayState.personId) {
+    const url = new URL(window.location.href);
+    url.searchParams.set('player', String(personId));
+    window.history.pushState({ player: personId }, '', url);
+    overlayState.pushed = true;
+  }
+
+  if (shouldFocus && !overlayState.personId) overlayState.lastFocus = document.activeElement;
+  overlayState.personId = personId;
+
+  dialog.innerHTML = profileMarkup(state, entry);
+
+  if (!dialog.open) {
+    document.documentElement.classList.add('is-modal');
+    dialog.showModal();
+  }
+
+  if (shouldFocus) {
+    const close = dialog.querySelector('.profile-close');
+    if (close) close.focus({ preventScroll: true });
+  }
+}
+
+function bindDashboardDelegates() {
+  const dashboard = document.getElementById('dashboard');
+  if (!dashboard || dashboard.dataset.delegates === '1') return;
+  dashboard.dataset.delegates = '1';
+
+  dashboard.addEventListener('click', (event) => {
+    const trigger = event.target.closest('[data-profile-person]');
+    if (!trigger) return;
+    event.preventDefault();
+    openProfile(num(trigger.dataset.profilePerson), { push: true });
+  });
+}
+
+function profileHistory(state, personId) {
+  const rows = [...state.episodeDistribution]
+    .sort((a, b) => num(a.episodeNumber) - num(b.episodeNumber) || num(a.episodeId) - num(b.episodeId))
+    .filter((row) => state.scores.some((score) => score.episodeId === row.episodeId))
+    .map((row) => ({
+      number: num(row.episodeNumber),
+      points: num(row.points[String(personId)])
+    }));
+
+  let total = 0;
+  return rows.map((row) => {
+    total += row.points;
+    return { ...row, total };
+  });
+}
+
+function sparkline(rows) {
+  if (rows.length === 0) {
+    return '<p class="hint">No scored episodes yet — the line starts with the first score.</p>';
+  }
+
+  const width = 340;
+  const height = 96;
+  const pad = 10;
+  const values = rows.map((row) => row.total);
+  const max = Math.max(0, ...values);
+  const min = Math.min(0, ...values);
+  const span = Math.max(1, max - min);
+  const x = (index) => rows.length === 1
+    ? width / 2
+    : pad + (index / (rows.length - 1)) * (width - pad * 2);
+  const y = (value) => pad + ((max - value) / span) * (height - pad * 2);
+  const baseline = height - pad;
+
+  const points = rows.map((row, index) => `${x(index).toFixed(1)},${y(row.total).toFixed(1)}`);
+  const area = `M${x(0).toFixed(1)},${baseline} L${points.join(' L')} L${x(rows.length - 1).toFixed(1)},${baseline} Z`;
+  const dots = rows.map((row, index) => (
+    `<circle class="${index === rows.length - 1 ? 'spark__dot spark__dot--last' : 'spark__dot'}" ` +
+    `cx="${x(index).toFixed(1)}" cy="${y(row.total).toFixed(1)}" r="${index === rows.length - 1 ? 4 : 2.2}"></circle>`
+  )).join('');
+  const summary = rows
+    .map((row) => `episode ${row.number}: ${formatPoints(row.points)} points, ${formatPoints(row.total)} total`)
+    .join('; ');
+  const last = rows[rows.length - 1];
+
+  return `
+    <figure class="spark">
+      <svg viewBox="0 0 ${width} ${height}" role="img"
+           aria-label="Cumulative points, episode by episode. ${esc(summary)}" focusable="false">
+        <path class="spark__area" d="${area}"></path>
+        <polyline class="spark__line" points="${points.join(' ')}"></polyline>
+        ${dots}
+      </svg>
+      <figcaption class="spark__caption">
+        <span>E${esc(rows[0].number)}</span>
+        <span>cumulative</span>
+        <span>${formatPoints(last.total)} pts · E${esc(last.number)}</span>
+      </figcaption>
+    </figure>
+  `;
+}
+
+/* Best and worst task for one player, counting both their own scores and the
+   scores of any team they belong to. */
+function personTaskPicks(state, personId) {
+  const teamIds = new Set(
+    state.teams.filter((team) => team.memberIds.includes(personId)).map((team) => team.id)
+  );
+  const buckets = new Map();
+
+  for (const score of state.scores) {
+    const mine = score.personId === personId ||
+      (score.teamId != null && teamIds.has(score.teamId));
+    if (!mine) continue;
+
+    const episode = state.episodes.find((item) => item.id === score.episodeId);
+    const key = score.taskId == null ? `general:${score.episodeId}` : `task:${score.taskId}`;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      const task = score.taskId != null && episode
+        ? episode.tasks.find((item) => item.id === score.taskId)
+        : null;
+      bucket = {
+        title: score.taskId == null
+          ? `Episode ${episode ? episode.number : ''} scores`.trim()
+          : (task && task.title ? task.title : 'Removed task'),
+        episodeNumber: episode ? num(episode.number) : null,
+        points: 0
+      };
+      buckets.set(key, bucket);
+    }
+    bucket.points += score.points;
+  }
+
+  const list = [...buckets.values()];
+  if (!list.length) return { best: null, worst: null, single: false };
+
+  const sorted = [...list].sort((a, b) => b.points - a.points || a.title.localeCompare(b.title));
+  return {
+    best: sorted[0],
+    worst: sorted[sorted.length - 1],
+    single: sorted.length < 2
+  };
+}
+
+function pickCard(label, pick) {
+  if (!pick) {
+    return `<div class="pick pick--empty">
+      <span class="pick__label">${esc(label)} task</span>
+      <p>No tasks scored yet.</p>
+    </div>`;
+  }
+  return `<div class="pick">
+    <span class="pick__label">${esc(label)} task</span>
+    <span class="pick__points">${formatPoints(pick.points)}<small> pts</small></span>
+    <p class="pick__title">${esc(pick.title)}</p>
+    <p class="pick__meta">${pick.episodeNumber != null ? `Episode ${esc(pick.episodeNumber)}` : 'Episode scores'}</p>
+  </div>`;
+}
+
+function profileMarkup(state, entry) {
+  const person = state.people.find((item) => item.id === entry.personId);
+  const name = entry.name || (person && person.name) || 'Unnamed contestant';
+  const team = teamForPerson(state, entry.personId);
+  const history = profileHistory(state, entry.personId);
+  const picks = personTaskPicks(state, entry.personId);
+  const firsts = num(entry.firsts);
+  const streak = num(entry.currentStreak);
+  const best = num(entry.bestStreak);
+  const scored = num(entry.episodesScored);
+  const total = state.people.length || 1;
+
+  return `
+    <header class="profile__head">
+      <div class="profile__identity">
+        ${avatarMarkup(name, person ? person.photoUrl : '', { large: true, color: personColor(state, entry.personId) })}
+        <div class="profile__names">
+          <p class="eyebrow">Player profile</p>
+          <h2 id="profile-name">${esc(name)}</h2>
+          <p class="profile__meta">
+            ${team ? esc(team.name) : 'No team'} · Rank ${num(entry.rank)} of ${total} ·
+            ${formatPoints(entry.points)} pts
+          </p>
+        </div>
+      </div>
+      <button type="button" class="profile-close icon-btn" aria-label="Close profile">×</button>
+    </header>
+
+    <div class="profile__body">
+      <dl class="profile__stats">
+        <div>
+          <dt>Episodes scored</dt>
+          <dd>${scored}</dd>
+        </div>
+        <div>
+          <dt>Episode wins</dt>
+          <dd>${firsts}</dd>
+        </div>
+        <div>
+          <dt>Current streak</dt>
+          <dd>${streak}${best > streak && best > 1 ? `<small>best ${best}</small>` : ''}</dd>
+        </div>
+      </dl>
+
+      <section class="profile__section" aria-labelledby="profile-history">
+        <h3 id="profile-history">Episode by episode</h3>
+        ${sparkline(history)}
+      </section>
+
+      <section class="profile__section" aria-labelledby="profile-picks">
+        <h3 id="profile-picks">Best &amp; worst task</h3>
+        <div class="profile__picks">
+          ${pickCard('Best', picks.best)}
+          ${picks.single ? '<div class="pick pick--empty"><span class="pick__label">Worst task</span><p>Only one task on record.</p></div>' : pickCard('Worst', picks.worst)}
+        </div>
+      </section>
+    </div>
+
+    <footer class="profile__foot">
+      <p class="hint">Derived from the public scores — nothing extra is stored.</p>
+      <button type="button" class="btn btn--ghost btn--sm profile-close">Close</button>
+    </footer>
+  `;
+}
+
+/* ---------- live / TV mode ---------- */
+
+const liveState = {
+  timer: 0,
+  polling: false,
+  visibleBound: false
+};
+
+function liveShell() {
+  return `
+    <div class="live-shell" id="live-shell">
+      <header class="live-head">
+        <p class="live-brand"><span class="live-seal" aria-hidden="true">TM</span> Taskmaster Points</p>
+        <p class="live-status">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span id="live-clock">Connecting…</span>
+        </p>
+      </header>
+
+      <div class="live-title">
+        <p class="live-eyebrow" id="live-episode">Series standings</p>
+        <h1 class="live-heading" id="live-heading">The points table</h1>
+      </div>
+
+      <div class="live-grid">
+        <section class="live-col" aria-labelledby="live-teams-title">
+          <h2 class="live-col__title" id="live-teams-title">Teams</h2>
+          <ol class="live-list" id="live-teams"></ol>
+        </section>
+        <section class="live-col" aria-labelledby="live-people-title">
+          <h2 class="live-col__title" id="live-people-title">Contestants</h2>
+          <ol class="live-list" id="live-people"></ol>
+        </section>
+      </div>
+
+      <footer class="live-foot">
+        <p>Refreshes every 10 seconds.</p>
+        <a href="/">The full board →</a>
+      </footer>
+    </div>
+  `;
+}
+
+function liveEntries(state) {
+  const scored = state.scores.length > 0;
+
+  const teams = state.leaderboard.teams.map((entry) => ({
+    key: `team:${entry.teamId}`,
+    rank: num(entry.rank),
+    name: entry.name || 'Unnamed team',
+    points: num(entry.totalPoints),
+    firsts: num(entry.firsts),
+    leader: scored && num(entry.rank) === 1 && num(entry.totalPoints) > 0
+  }));
+
+  const people = state.leaderboard.individuals.map((entry) => ({
+    key: `person:${entry.personId}`,
+    rank: num(entry.rank),
+    name: entry.name || 'Unnamed contestant',
+    points: num(entry.points),
+    firsts: num(entry.firsts),
+    leader: scored && num(entry.rank) === 1 && num(entry.points) > 0
+  }));
+
+  const markTies = (list) => {
+    const counts = new Map();
+    for (const row of list) counts.set(row.points, (counts.get(row.points) || 0) + 1);
+    for (const row of list) row.tied = (counts.get(row.points) || 0) > 1;
+    return list;
+  };
+
+  return { teams: markTies(teams), people: markTies(people) };
+}
+
+function liveRowMarkup(entry) {
+  const classes = ['live-row'];
+  if (entry.leader) classes.push('is-leader');
+  if (entry.points < 0) classes.push('is-negative');
+  const sub = entry.firsts
+    ? `<small class="live-sub">${entry.firsts} ${entry.firsts === 1 ? 'win' : 'wins'}</small>`
+    : '';
+  return `<li class="${classes.join(' ')}" data-live-key="${esc(entry.key)}">
+    <span class="live-rank">${entry.rank}${entry.tied ? '=' : ''}</span>
+    <span class="live-name" data-label="${esc(entry.name)}|${entry.firsts}">${esc(entry.name)}${sub}</span>
+    <span class="live-points">${formatPoints(entry.points)}</span>
+  </li>`;
+}
+
+function paintLiveRow(node, entry) {
+  const classes = ['live-row'];
+  if (entry.leader) classes.push('is-leader');
+  if (entry.points < 0) classes.push('is-negative');
+  node.className = classes.join(' ');
+
+  const rank = node.querySelector('.live-rank');
+  if (rank) rank.textContent = `${entry.rank}${entry.tied ? '=' : ''}`;
+
+  const name = node.querySelector('.live-name');
+  const label = `${entry.name}|${entry.firsts}`;
+  if (name && name.dataset.label !== label) {
+    name.dataset.label = label;
+    name.innerHTML = `${esc(entry.name)}${entry.firsts
+      ? `<small class="live-sub">${entry.firsts} ${entry.firsts === 1 ? 'win' : 'wins'}</small>`
+      : ''}`;
+  }
+
+  const points = node.querySelector('.live-points');
+  if (points) points.textContent = formatPoints(entry.points);
+}
+
+/* Updates rows in place and animates them into their new order. Falls back to
+   a plain rebuild when the cast changed, so nothing ever plays a broken
+   transition. */
+function animateLiveList(host, entries) {
+  if (!host) return;
+
+  if (!entries.length) {
+    host.innerHTML = '<li class="live-empty">No scores on the board yet.</li>';
+    return;
+  }
+
+  const existing = new Map();
+  for (const node of host.querySelectorAll('[data-live-key]')) {
+    existing.set(node.dataset.liveKey, node);
+  }
+
+  const rebuild = existing.size !== entries.length ||
+    entries.some((entry) => !existing.has(entry.key));
+
+  if (rebuild) {
+    host.innerHTML = entries.map(liveRowMarkup).join('');
+    return;
+  }
+
+  const reduce = prefersReducedMotion();
+  const before = new Map();
+  if (!reduce) {
+    for (const [key, node] of existing) before.set(key, node.getBoundingClientRect().top);
+  }
+
+  for (const entry of entries) {
+    const node = existing.get(entry.key);
+    paintLiveRow(node, entry);
+    host.appendChild(node);
+  }
+
+  if (reduce) return;
+
+  for (const [key, node] of existing) {
+    const delta = (before.get(key) || 0) - node.getBoundingClientRect().top;
+    if (!delta) continue;
+    node.style.transition = 'none';
+    node.style.transform = `translateY(${delta.toFixed(1)}px)`;
+    requestAnimationFrame(() => {
+      node.style.transition = 'transform 520ms cubic-bezier(0.2, 0.7, 0.2, 1)';
+      node.style.transform = '';
+    });
+  }
+}
+
+function updateLive(state) {
+  const dashboard = document.getElementById('dashboard');
+  if (!dashboard) return;
+  if (!document.getElementById('live-shell')) dashboard.innerHTML = liveShell();
+
+  const episodes = sortedEpisodes(state);
+  const scored = episodes.filter((episode) =>
+    state.scores.some((score) => score.episodeId === episode.id)
+  );
+  const latest = scored.length ? scored[scored.length - 1] : null;
+
+  const eyebrow = document.getElementById('live-episode');
+  if (eyebrow) {
+    eyebrow.textContent = scored.length
+      ? `Series standings · ${scored.length} ${scored.length === 1 ? 'episode' : 'episodes'} scored`
+      : 'Series standings';
+  }
+
+  const heading = document.getElementById('live-heading');
+  if (heading) {
+    heading.textContent = latest
+      ? `After Episode ${latest.number}${latest.name ? ` — ${latest.name}` : ''}`
+      : 'Waiting for the first task';
+  }
+
+  const entries = liveEntries(state);
+  animateLiveList(document.getElementById('live-teams'), entries.teams);
+  animateLiveList(document.getElementById('live-people'), entries.people);
+}
+
+function setLiveStatus(ok, at) {
+  const status = document.querySelector('.live-status');
+  const clock = document.getElementById('live-clock');
+  if (status) status.classList.toggle('is-stale', !ok);
+  if (clock) {
+    clock.textContent = ok
+      ? `Updated ${formatClock(at || new Date())}`
+      : 'Reconnecting…';
+  }
+}
+
+function startLivePolling() {
+  if (liveState.timer || liveState.polling) return;
+  liveState.polling = true;
+
+  liveState.timer = window.setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      const next = await fetchState();
+      pageState.data = next;
+      updateLive(next);
+      setLiveStatus(true);
+    } catch (error) {
+      setLiveStatus(false);
+    }
+  }, 10000);
+
+  if (!liveState.visibleBound) {
+    liveState.visibleBound = true;
+    document.addEventListener('visibilitychange', async () => {
+      if (document.hidden || pageState.mode !== 'live') return;
+      try {
+        const next = await fetchState();
+        pageState.data = next;
+        updateLive(next);
+        setLiveStatus(true);
+      } catch (error) {
+        setLiveStatus(false);
+      }
+    });
+  }
+}
+
+function startLive(state) {
+  const dashboard = document.getElementById('dashboard');
+  if (!dashboard) return;
+  updateLive(state);
+  startLivePolling();
+}
+
+function showLiveError(message) {
+  const dashboard = document.getElementById('dashboard');
+  if (!dashboard) return;
+  dashboard.innerHTML = `
+    <div class="live-shell">
+      <div class="live-error">
+        <p class="live-eyebrow">Live standings</p>
+        <h1 class="live-heading">The board is offline</h1>
+        <p>${esc(message)}</p>
+        <p><a class="btn btn--ghost btn--sm" href="/">Open the full board</a></p>
+      </div>
+    </div>
+  `;
+  setLiveStatus(false);
+  startLivePolling();
+}
+
+/* ---------- episode recap ---------- */
+
+function recapMissing(message) {
+  return `
+    <div class="recap-hold">
+      <p class="eyebrow">Episode recap</p>
+      <h1>That episode is missing</h1>
+      <p>${esc(message || 'The recap could not be found. It may have been deleted.')}</p>
+      <p><a class="btn btn--ghost" href="/">← Back to the points table</a></p>
+    </div>
+  `;
+}
+
+function rankSnapshot(pointsById, people) {
+  const list = people
+    .map((person) => ({
+      id: person.id,
+      name: person.name || '',
+      points: pointsById.get(person.id) || 0
+    }))
+    .sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
+
+  const ranks = new Map();
+  let rank = 0;
+  let previous = null;
+  list.forEach((row, index) => {
+    if (previous === null || row.points !== previous) rank = index + 1;
+    previous = row.points;
+    ranks.set(row.id, rank);
+  });
+  return ranks;
+}
+
+function recapStandings(state, episode) {
+  const episodes = sortedEpisodes(state);
+  const index = episodes.findIndex((item) => item.id === episode.id);
+  const distribution = new Map(state.episodeDistribution.map((row) => [row.episodeId, row.points]));
+  const before = new Map(state.people.map((person) => [person.id, 0]));
+  const after = new Map(state.people.map((person) => [person.id, 0]));
+
+  for (let step = 0; step < episodes.length; step += 1) {
+    const points = distribution.get(episodes[step].id) || {};
+    for (const person of state.people) {
+      const value = num(points[String(person.id)]);
+      if (step < index) before.set(person.id, before.get(person.id) + value);
+      if (step <= index) after.set(person.id, after.get(person.id) + value);
+    }
+  }
+
+  const beforeRanks = rankSnapshot(before, state.people);
+  const afterRanks = rankSnapshot(after, state.people);
+  const showMovement = index > 0;
+
+  return state.people.map((person) => {
+    const gain = num((distribution.get(episode.id) || {})[String(person.id)]);
+    const rankBefore = beforeRanks.get(person.id) || 0;
+    const rankAfter = afterRanks.get(person.id) || 0;
+    return {
+      id: person.id,
+      name: person.name || 'Unnamed contestant',
+      gain,
+      total: after.get(person.id) || 0,
+      rankAfter,
+      delta: showMovement ? rankBefore - rankAfter : 0,
+      showMovement
+    };
+  }).sort((a, b) =>
+    a.rankAfter - b.rankAfter || b.total - a.total || a.name.localeCompare(b.name)
+  );
+}
+
+function moveBadge(row) {
+  if (!row.showMovement) return '<span class="move move--flat">—</span>';
+  if (row.delta > 0) {
+    return `<span class="move move--up"><span aria-hidden="true">↑${row.delta}</span>` +
+      `<span class="sr-only">Moved up ${row.delta} ${row.delta === 1 ? 'place' : 'places'}</span></span>`;
+  }
+  if (row.delta < 0) {
+    const places = Math.abs(row.delta);
+    return `<span class="move move--down"><span aria-hidden="true">↓${places}</span>` +
+      `<span class="sr-only">Moved down ${places} ${places === 1 ? 'place' : 'places'}</span></span>`;
+  }
+  return '<span class="move move--flat"><span aria-hidden="true">=</span><span class="sr-only">No change</span></span>';
+}
+
+function recapStandouts(state, episode, distribution, teamDistribution) {
+  const individualPoints = distribution ? distribution.points : {};
+  const teamPoints = teamDistribution ? teamDistribution.points : {};
+
+  const people = state.leaderboard.individuals.map((entry) => ({
+    id: entry.personId,
+    name: entry.name || 'Unnamed contestant',
+    photoUrl: (state.people.find((person) => person.id === entry.personId) || {}).photoUrl || '',
+    points: num(individualPoints[String(entry.personId)])
+  }));
+  const bestPoints = people.reduce((max, row) => Math.max(max, row.points), 0);
+  const winners = bestPoints > 0 ? people.filter((row) => row.points === bestPoints) : [];
+
+  const teams = state.teams.map((team) => ({
+    id: team.id,
+    name: team.name || 'Unnamed team',
+    points: num(teamPoints[String(team.id)])
+  }));
+  const bestTeamPoints = teams.reduce((max, row) => Math.max(max, row.points), 0);
+  const teamWinners = bestTeamPoints > 0 ? teams.filter((row) => row.points === bestTeamPoints) : [];
+
+  let bestTask = null;
+  for (const score of state.scores.filter((entry) => entry.episodeId === episode.id)) {
+    if (bestTask && score.points <= bestTask.points) continue;
+    const person = score.personId != null
+      ? state.people.find((item) => item.id === score.personId)
+      : null;
+    const team = score.teamId != null
+      ? state.teams.find((item) => item.id === score.teamId)
+      : null;
+    const task = score.taskId != null
+      ? episode.tasks.find((item) => item.id === score.taskId)
+      : null;
+    bestTask = {
+      points: score.points,
+      name: (person && person.name) || (team && team.name) || 'Someone',
+      task: task && task.title ? task.title : 'Episode scores'
+    };
+  }
+
+  if (bestTask && bestTask.points <= 0) bestTask = null;
+
+  return { winners, bestPoints, teamWinners, bestTeamPoints, bestTask };
+}
+
+function renderRecap(state) {
+  const dashboard = document.getElementById('dashboard');
+  const params = new URLSearchParams(window.location.search);
+  const id = num(params.get('recap'));
+  const episode = state.episodes.find((item) => item.id === id);
+
+  if (!dashboard) return;
+  if (!episode) {
+    dashboard.innerHTML = recapMissing('That episode ID is not on the board.');
+    return;
+  }
+
+  document.title = `Episode ${episode.number} recap — Taskmaster Points`;
+
+  const scores = state.scores.filter((score) => score.episodeId === episode.id);
+  const distribution = state.episodeDistribution.find((row) => row.episodeId === episode.id);
+  const teamDistribution = state.teamEpisodeDistribution.find((row) => row.episodeId === episode.id);
+  const standings = recapStandings(state, episode);
+  const standout = recapStandouts(state, episode, distribution, teamDistribution);
+  const date = formatDate(episode.playedOn);
+
+  const winners = standout.winners.length
+    ? `<ul class="recap-winners">${standout.winners.map((row) => `
+        <li class="recap-winner">
+          ${avatarMarkup(row.name, row.photoUrl, { color: personColor(state, row.id) })}
+          <span class="recap-winner__name">${esc(row.name)}</span>
+          <span class="recap-winner__pts">${formatPoints(row.points)}<small>pts</small></span>
+        </li>
+      `).join('')}</ul>`
+    : '<p class="empty-inline">No points were awarded in this episode.</p>';
+
+  const teamLine = standout.teamWinners.length
+    ? `Top team: ${standout.teamWinners.map((row) => esc(row.name)).join(' & ')} with ` +
+      `${formatPoints(standout.bestTeamPoints)} points.`
+    : '';
+  const taskLine = standout.bestTask
+    ? `Highest single score: ${esc(standout.bestTask.name)} — ` +
+      `${formatPoints(standout.bestTask.points)} on ${esc(standout.bestTask.task)}.`
+    : '';
+
+  const tableRows = standings.map((row) => `
+    <tr>
+      <td class="recap-pos">${row.rankAfter}</td>
+      <th scope="row">${esc(row.name)}</th>
+      <td class="recap-gain">${row.gain ? formatSigned(row.gain) : '—'}</td>
+      <td class="recap-total">${formatPoints(row.total)}</td>
+      <td>${moveBadge(row)}</td>
+    </tr>
+  `).join('');
+
+  dashboard.innerHTML = `
+    <article class="recap">
+      <header class="recap__head">
+        <p class="eyebrow">Episode recap · Taskmaster Points</p>
+        <h1>Episode ${esc(episode.number)}${episode.name ? `<span>${esc(episode.name)}</span>` : ''}</h1>
+        <p class="recap__meta">
+          ${date ? `${esc(date)} · ` : ''}${episode.tasks.length} ${episode.tasks.length === 1 ? 'task' : 'tasks'} ·
+          ${scores.length} ${scores.length === 1 ? 'score' : 'scores'}
+        </p>
+        <div class="recap__actions">
+          <a class="btn btn--ghost btn--sm" href="/">← Back to the board</a>
+          <button type="button" class="btn btn--ghost btn--sm" id="recap-copy">Copy link</button>
+          <button type="button" class="btn btn--ghost btn--sm" id="recap-print">Print / save PDF</button>
+        </div>
+      </header>
+
+      <div class="recap-grid">
+        <section class="panel recap-block" aria-labelledby="recap-result-title">
+          <h2 id="recap-result-title">Standout performers</h2>
+          <p class="recap-block__lede">Who took this episode, and the biggest single score.</p>
+          ${winners}
+          ${(teamLine || taskLine)
+            ? `<p class="recap-note">${[teamLine, taskLine].filter(Boolean).join(' ')}</p>`
+            : ''}
+        </section>
+
+        <section class="panel recap-block" aria-labelledby="recap-move-title">
+          <h2 id="recap-move-title">Standings after the episode</h2>
+          <p class="recap-block__lede">Position change from just before this episode.</p>
+          <div class="table-scroll">
+            <table class="recap-table">
+              <caption class="recap-table__caption">Standings after Episode ${esc(episode.number)}</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Pos</th>
+                  <th scope="col">Player</th>
+                  <th scope="col">Episode</th>
+                  <th scope="col">Total</th>
+                  <th scope="col">Move</th>
+                </tr>
+              </thead>
+              <tbody>${tableRows}</tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel recap-scorecard" aria-labelledby="recap-tasks-title">
+        <div class="recap-block">
+          <h2 id="recap-tasks-title">Task by task</h2>
+          <p class="recap-block__lede">Every score from the final board, task by task.</p>
+        </div>
+        ${scores.length
+          ? renderScoreTable(state, episode, scores)
+          : '<p class="empty-inline">No scores were recorded for this episode.</p>'}
+      </section>
+
+      <p class="recap-foot">Generated from the public board · Taskmaster Points</p>
+    </article>
+  `;
+
+  bindRecapActions();
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (error) {
+    /* fall through to the older path */
+  }
+
+  try {
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.setAttribute('readonly', '');
+    field.style.position = 'fixed';
+    field.style.opacity = '0';
+    document.body.appendChild(field);
+    field.select();
+    const copied = document.execCommand('copy');
+    field.remove();
+    return copied;
+  } catch (error) {
+    return false;
+  }
+}
+
+function bindRecapActions() {
+  const copy = document.getElementById('recap-copy');
+  if (copy) {
+    copy.addEventListener('click', async () => {
+      const copied = await copyText(window.location.href);
+      copy.textContent = copied ? 'Link copied' : 'Copy failed';
+      window.setTimeout(() => { copy.textContent = 'Copy link'; }, 2200);
+    });
+  }
+
+  const print = document.getElementById('recap-print');
+  if (print) print.addEventListener('click', () => window.print());
 }
 
 /* ---------- footer version ---------- */
@@ -2068,5 +3082,35 @@ async function loadVersion() {
   }
 }
 
-loadState();
-loadVersion();
+/* ---------- boot ---------- */
+
+function resolveMode() {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('view') === 'live') return 'live';
+  if (params.get('recap')) return 'recap';
+  return 'board';
+}
+
+async function boot() {
+  pageState.mode = resolveMode();
+
+  if (pageState.mode === 'live') {
+    document.body.classList.add('page--live');
+    document.title = 'Live standings — Taskmaster Points';
+  } else if (pageState.mode === 'recap') {
+    document.body.classList.add('page--recap');
+  }
+
+  await loadState();
+
+  if (pageState.mode === 'board') {
+    bindDashboardDelegates();
+    const player = new URLSearchParams(window.location.search).get('player');
+    if (player) openProfile(num(player), { push: false, focus: false });
+    window.addEventListener('popstate', onHistoryPop);
+  }
+
+  loadVersion();
+}
+
+boot();

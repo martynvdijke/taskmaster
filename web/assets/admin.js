@@ -22,7 +22,11 @@ const A = {
   editingTeamId: null,
   editTeamMembers: new Set(),
   photoVersion: 0,
-  hasPasswordOverride: false
+  hasPasswordOverride: false,
+  undoAvailable: false,
+  canUndo: false,
+  importData: null,
+  leaving: false
 };
 
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
@@ -229,15 +233,87 @@ async function adminRequest(path, options) {
 
 /* ---------- feedback ---------- */
 
-function toast(message, type = 'success') {
+function toast(message, type = 'success', action = null) {
   const host = $('toasts');
   if (!host) return;
   const node = document.createElement('div');
-  node.className = `toast toast--${type === 'error' ? 'error' : 'success'}`;
-  node.setAttribute('role', type === 'error' ? 'alert' : 'status');
-  node.textContent = message;
+  const variant = type === 'error' ? 'error' : type === 'info' ? 'info' : 'success';
+  node.className = `toast toast--${variant}`;
+  node.setAttribute('role', variant === 'error' ? 'alert' : 'status');
+
+  const text = document.createElement('span');
+  text.className = 'toast__text';
+  text.textContent = message;
+  node.appendChild(text);
+
+  if (action && typeof action.onClick === 'function') {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'toast__action';
+    button.textContent = action.label || 'Undo';
+    button.addEventListener('click', () => {
+      node.remove();
+      action.onClick();
+    });
+    node.appendChild(button);
+    node.classList.add('toast--with-action');
+  }
+
   host.appendChild(node);
-  window.setTimeout(() => node.remove(), type === 'error' ? 7000 : 4500);
+  const timeout = variant === 'error' ? 7000 : action ? 9000 : 4500;
+  window.setTimeout(() => node.remove(), timeout);
+}
+
+function errorMessage(result) {
+  return result && result.data && result.data.error
+    ? result.data.error
+    : `Request failed (${result ? result.status : 'unknown'}).`;
+}
+
+const UNAVAILABLE = [404, 405, 501];
+
+function isUnavailable(status) {
+  return UNAVAILABLE.includes(status);
+}
+
+function relativeTime(iso) {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+
+  const diff = Date.now() - date.getTime();
+  const ago = Math.abs(diff);
+  const minute = 60000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  const units = [
+    [365 * day, 'year'],
+    [30 * day, 'month'],
+    [day, 'day'],
+    [hour, 'hour'],
+    [minute, 'minute']
+  ];
+
+  if (ago < 45000) return diff >= 0 ? 'just now' : 'in a moment';
+  for (const [size, unit] of units) {
+    if (ago >= size) {
+      const value = Math.round(ago / size);
+      const label = `${value} ${unit}${value === 1 ? '' : 's'}`;
+      return diff >= 0 ? `${label} ago` : `in ${label}`;
+    }
+  }
+  return 'just now';
+}
+
+function formatBytes(bytes) {
+  const value = num(bytes);
+  if (value <= 0) return '—';
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) {
+    const kb = value / 1024;
+    return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB`;
+  }
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function setError(id, message) {
@@ -260,7 +336,7 @@ function showBanner(message) {
   banner.hidden = !message;
 }
 
-const FORM_ERROR_IDS = ['upload-error', 'csv-error', 'episodes-error', 'people-error', 'teams-error', 'ledger-error', 'password-error', 'umami-error'];
+const FORM_ERROR_IDS = ['upload-error', 'csv-error', 'episodes-error', 'people-error', 'teams-error', 'ledger-error', 'password-error', 'umami-error', 'backups-error', 'ranking-error', 'import-error'];
 
 function clearFormErrors() {
   FORM_ERROR_IDS.forEach((id) => setError(id, ''));
@@ -899,6 +975,7 @@ async function enterConsole() {
   }
 
   loadUmamiSettings();
+  loadAdminTools();
 }
 
 function handleSessionLost() {
@@ -1076,7 +1153,7 @@ async function saveEpisodeScores() {
 
     A.draft = [];
     renderDraft();
-    toast(`Replaced Episode ${episode.number} with ${count} ${count === 1 ? 'score' : 'scores'}.`, 'success');
+    showUndoAffordance(`Replaced Episode ${episode.number} with ${count} ${count === 1 ? 'score' : 'scores'}.`);
     await refreshAfterMutation('Score replacement');
   } catch (error) {
     report('upload-error', error);
@@ -1954,6 +2031,517 @@ async function saveUmami(event) {
   }
 }
 
+/* ---------- admin tools: backups, ranking, export/import, undo ---------- */
+
+async function endpointAvailable(path) {
+  try {
+    const response = await fetch(path, {
+      method: 'HEAD',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' }
+    });
+    return response.ok;
+  } catch (error) {
+    return false;
+  }
+}
+
+function loadAdminTools() {
+  A.undoAvailable = true;
+  loadBackups();
+  loadRanking();
+  loadDataTools();
+}
+
+/* ----- backups ----- */
+
+function normalizeBackups(payload) {
+  const raw = payload && Array.isArray(payload.backups) ? payload.backups : [];
+  return raw
+    .filter((entry) => entry && entry.name)
+    .map((entry) => ({
+      name: String(entry.name),
+      sizeBytes: num(entry.sizeBytes),
+      createdAt: entry.createdAt == null ? null : String(entry.createdAt)
+    }));
+}
+
+function renderBackups(backups) {
+  const list = $('backup-list');
+  if (!list) return;
+
+  if (!backups.length) {
+    list.innerHTML = '<li class="empty-inline">No snapshots yet. The first one is a click away.</li>';
+    return;
+  }
+
+  list.innerHTML = backups.map((backup) => {
+    const href = `/api/admin/backups/${encodeURIComponent(backup.name)}`;
+    const relative = relativeTime(backup.createdAt);
+    const date = backup.createdAt ? new Date(backup.createdAt) : null;
+    const exact = date && !Number.isNaN(date.getTime())
+      ? date.toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
+      : '';
+    return `
+      <li class="backup-row">
+        <div class="backup-row__main">
+          <a class="backup-row__name" href="${esc(href)}" download>${esc(backup.name)}</a>
+          <span class="backup-row__meta"${exact ? ` title="${esc(exact)}"` : ''}>
+            ${esc(formatBytes(backup.sizeBytes))}${relative ? ` · ${esc(relative)}` : ''}
+          </span>
+        </div>
+        <a class="btn btn--ghost btn--sm" href="${esc(href)}" download
+           aria-label="Download ${esc(backup.name)}">Download</a>
+      </li>
+    `;
+  }).join('');
+}
+
+async function loadBackups() {
+  const panel = $('backups-panel');
+  if (!panel) return;
+
+  let result;
+  try {
+    result = await api('/api/admin/backups');
+  } catch (error) {
+    panel.hidden = true;
+    return;
+  }
+
+  if (!result.ok) {
+    if (result.status === 401) {
+      handleSessionLost();
+      return;
+    }
+    /* No backups endpoint (or a transient problem): keep the panel out of the way. */
+    panel.hidden = true;
+    return;
+  }
+
+  panel.hidden = false;
+  renderBackups(normalizeBackups(result.data));
+}
+
+async function createBackup() {
+  const button = $('backup-now');
+  const panel = $('backups-panel');
+  setError('backups-error', '');
+  setBusy(button, true);
+
+  try {
+    const result = await api('/api/admin/backups', { method: 'POST' });
+    if (!result.ok) {
+      if (isUnavailable(result.status)) {
+        if (panel) panel.hidden = true;
+        return;
+      }
+      if (result.status === 401) {
+        handleSessionLost();
+        return;
+      }
+      setError('backups-error', errorMessage(result));
+      return;
+    }
+
+    const created = result.data && result.data.backup ? result.data.backup : null;
+    toast(created && created.name
+      ? `Backup saved as ${created.name}.`
+      : 'Backup created.', 'success');
+    await loadBackups();
+  } catch (error) {
+    setError('backups-error', error.message);
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+/* ----- ranking tie-break ----- */
+
+function setRankingStatus(value) {
+  const status = $('tiebreak-status');
+  if (!status) return;
+  status.textContent = value === 'name'
+    ? 'Level scores are ordered alphabetically by name.'
+    : 'Level scores fall back to episode wins, then the alphabet.';
+}
+
+async function loadRanking() {
+  const panel = $('ranking-panel');
+  if (!panel) return;
+
+  let result;
+  try {
+    result = await api('/api/admin/ranking');
+  } catch (error) {
+    panel.hidden = true;
+    return;
+  }
+
+  if (!result.ok) {
+    if (result.status === 401) {
+      handleSessionLost();
+      return;
+    }
+    panel.hidden = true;
+    return;
+  }
+
+  panel.hidden = false;
+  const select = $('tiebreak-select');
+  const value = result.data && result.data.tieBreak === 'name' ? 'name' : 'wins';
+  if (select) select.value = value;
+  setRankingStatus(value);
+}
+
+async function saveRanking() {
+  const select = $('tiebreak-select');
+  const panel = $('ranking-panel');
+  if (!select) return;
+
+  const value = select.value === 'name' ? 'name' : 'wins';
+  setError('ranking-error', '');
+  select.disabled = true;
+
+  try {
+    const result = await api('/api/admin/ranking', {
+      method: 'PUT',
+      body: { tieBreak: value }
+    });
+
+    if (!result.ok) {
+      if (isUnavailable(result.status)) {
+        if (panel) panel.hidden = true;
+        return;
+      }
+      if (result.status === 401) {
+        handleSessionLost();
+        return;
+      }
+      setError('ranking-error', errorMessage(result));
+      return;
+    }
+
+    const saved = result.data && result.data.tieBreak === 'name' ? 'name' : 'wins';
+    select.value = saved;
+    setRankingStatus(saved);
+    toast('Tie-break updated.', 'success');
+  } catch (error) {
+    setError('ranking-error', error.message);
+  } finally {
+    select.disabled = false;
+  }
+}
+
+/* ----- export / import ----- */
+
+async function loadDataTools() {
+  const panel = $('data-panel');
+  if (!panel) return;
+
+  const available = await endpointAvailable('/api/admin/export');
+  panel.hidden = !available;
+}
+
+async function exportJson() {
+  const button = $('export-json');
+  const panel = $('data-panel');
+  const status = $('export-status');
+  setBusy(button, true);
+
+  try {
+    const response = await fetch('/api/admin/export', {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' }
+    });
+
+    if (response.status === 401) {
+      handleSessionLost();
+      return;
+    }
+    if (isUnavailable(response.status)) {
+      if (panel) panel.hidden = true;
+      return;
+    }
+    if (!response.ok) {
+      if (status) status.textContent = `Export failed (${response.status}).`;
+      return;
+    }
+
+    const blob = await response.blob();
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `taskmaster-export-${stamp}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+
+    if (status) status.textContent = `Exported just now (${formatBytes(blob.size)}).`;
+    toast('Export downloaded.', 'success');
+  } catch (error) {
+    if (status) status.textContent = 'Could not export — check your connection.';
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+function validateExport(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { ok: false, error: 'That file is not a Taskmaster export.' };
+  }
+  if (data.app && data.app !== 'taskmaster') {
+    return { ok: false, error: 'That export belongs to a different app.' };
+  }
+  for (const key of ['people', 'teams', 'episodes', 'scores']) {
+    if (!Array.isArray(data[key])) {
+      return { ok: false, error: `That file is missing its “${key}” list.` };
+    }
+  }
+  return { ok: true, data };
+}
+
+function importCounts(data) {
+  const nested = data.episodes.reduce((total, episode) =>
+    total + (episode && Array.isArray(episode.tasks) ? episode.tasks.length : 0), 0);
+  const tasks = Array.isArray(data.tasks) ? data.tasks.length : nested;
+  return {
+    people: data.people.length,
+    teams: data.teams.length,
+    episodes: data.episodes.length,
+    tasks,
+    scores: data.scores.length
+  };
+}
+
+function renderImportSummary(data, fileName) {
+  const summary = $('import-summary');
+  if (!summary) return;
+
+  const counts = importCounts(data);
+  let exported = '';
+  if (data.exportedAt) {
+    const date = new Date(data.exportedAt);
+    if (!Number.isNaN(date.getTime())) {
+      exported = date.toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+    }
+  }
+
+  summary.innerHTML = `
+    <p class="import-summary__title">${esc(fileName || 'Selected file')}</p>
+    <ul class="import-counts">
+      <li><b>${counts.people}</b> people</li>
+      <li><b>${counts.teams}</b> teams</li>
+      <li><b>${counts.episodes}</b> episodes</li>
+      <li><b>${counts.tasks}</b> tasks</li>
+      <li><b>${counts.scores}</b> scores</li>
+    </ul>
+    <p class="hint">${exported ? `Exported ${esc(exported)}` : 'No export date recorded'}${data.version ? ` · v${esc(String(data.version))}` : ''}</p>
+  `;
+  summary.hidden = false;
+}
+
+function syncImportSubmit() {
+  const box = $('import-confirm');
+  const button = $('import-submit');
+  if (button) button.disabled = !(A.importData && box && box.checked);
+}
+
+function clearImportPreview() {
+  A.importData = null;
+  const summary = $('import-summary');
+  const wrap = $('import-confirm-wrap');
+  const box = $('import-confirm');
+  if (summary) {
+    summary.hidden = true;
+    summary.innerHTML = '';
+  }
+  if (wrap) wrap.hidden = true;
+  if (box) box.checked = false;
+  syncImportSubmit();
+}
+
+function resetImportUi() {
+  clearImportPreview();
+  const input = $('import-file');
+  if (input) input.value = '';
+}
+
+function onImportFile(event) {
+  const input = event.target;
+  const file = input.files && input.files[0];
+  setError('import-error', '');
+  clearImportPreview();
+
+  if (!file) return;
+
+  if (file.size > 16 * 1024 * 1024) {
+    setError('import-error', 'That file is larger than 16 MB. Check that it is the right export.');
+    input.value = '';
+    return;
+  }
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(String(reader.result || ''));
+    } catch (error) {
+      setError('import-error', 'That file is not valid JSON.');
+      input.value = '';
+      return;
+    }
+
+    const candidate = parsed && parsed.data ? parsed.data : parsed;
+    const shape = validateExport(candidate);
+    if (!shape.ok) {
+      setError('import-error', shape.error);
+      input.value = '';
+      return;
+    }
+
+    A.importData = shape.data;
+    renderImportSummary(shape.data, file.name);
+    const wrap = $('import-confirm-wrap');
+    if (wrap) wrap.hidden = false;
+    syncImportSubmit();
+  };
+  reader.onerror = () => setError('import-error', 'That file could not be read.');
+  reader.readAsText(file);
+}
+
+function hideImportBlock() {
+  const block = $('import-block');
+  if (!block) return;
+  block.innerHTML = '<h3>Import</h3><p class="hint">Import is not available on this server.</p>';
+}
+
+async function runImport() {
+  const box = $('import-confirm');
+  if (!A.importData) {
+    setError('import-error', 'Choose an export file first.');
+    return;
+  }
+  if (!box || !box.checked) {
+    setError('import-error', 'Tick the confirmation before replacing the board.');
+    return;
+  }
+
+  const counts = importCounts(A.importData);
+  const confirmed = await confirmAction({
+    title: 'Replace the whole board?',
+    message: `This deletes the current board and loads ${counts.people} people, ${counts.teams} teams, ` +
+      `${counts.episodes} episodes and ${counts.scores} scores from the file. Export first if you might want it back.`,
+    confirmLabel: 'Replace board'
+  });
+  if (!confirmed) return;
+
+  const data = A.importData;
+  const button = $('import-submit');
+  setBusy(button, true);
+  setError('import-error', '');
+
+  try {
+    const result = await api('/api/admin/import', {
+      method: 'POST',
+      body: { confirm: true, mode: 'replace', data }
+    });
+
+    if (!result.ok) {
+      if (isUnavailable(result.status)) {
+        hideImportBlock();
+        return;
+      }
+      if (result.status === 401) {
+        handleSessionLost();
+        return;
+      }
+      setError('import-error', errorMessage(result));
+      return;
+    }
+
+    resetImportUi();
+    toast('Board replaced from the export.', 'success');
+    await refreshAfterMutation('Import');
+  } catch (error) {
+    setError('import-error', error.message);
+  } finally {
+    setBusy(button, false);
+    syncImportSubmit();
+  }
+}
+
+/* ----- undo ----- */
+
+function showUndoAffordance(message) {
+  A.canUndo = true;
+  const button = $('undo-btn');
+  if (button && A.undoAvailable) button.hidden = false;
+  toast(message, 'success', A.undoAvailable
+    ? { label: 'Undo', onClick: () => runUndo() }
+    : null);
+}
+
+function markUndoUnavailable() {
+  A.undoAvailable = false;
+  A.canUndo = false;
+  const button = $('undo-btn');
+  if (button) button.hidden = true;
+  toast('Undo is not available on this server.', 'info');
+}
+
+const UNDO_LABELS = {
+  task_scores: 'the last task scores',
+  episode_scores: 'the last episode scores',
+  scores_create: 'the last scores',
+  score_delete: 'the last score removal',
+  import: 'the last import'
+};
+
+async function runUndo() {
+  const button = $('undo-btn');
+  if (button) setBusy(button, true);
+
+  try {
+    const result = await api('/api/admin/undo', { method: 'POST' });
+
+    if (isUnavailable(result.status)) {
+      markUndoUnavailable();
+      return;
+    }
+    if (result.status === 401) {
+      handleSessionLost();
+      return;
+    }
+    if (result.status === 409) {
+      A.canUndo = false;
+      if (button) button.hidden = true;
+      toast('Nothing to undo.', 'info');
+      return;
+    }
+    if (!result.ok) {
+      toast(errorMessage(result), 'error');
+      return;
+    }
+
+    A.canUndo = false;
+    if (button) button.hidden = true;
+
+    const undone = result.data && result.data.undone;
+    const kind = undone && UNDO_LABELS[undone.kind] ? UNDO_LABELS[undone.kind] : 'the last change';
+    toast(`Undid ${kind}.`, 'success');
+    await refreshAfterMutation('Undo');
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    if (button) setBusy(button, false);
+  }
+}
+
 /* ---------- static event binding ---------- */
 
 function bindEvents() {
@@ -2223,11 +2811,53 @@ function bindEvents() {
     umamiForm.addEventListener('input', () => setError('umami-error', ''));
   }
 
+  if ($('backup-now')) $('backup-now').addEventListener('click', createBackup);
+  if ($('tiebreak-select')) $('tiebreak-select').addEventListener('change', saveRanking);
+  if ($('export-json')) $('export-json').addEventListener('click', exportJson);
+  if ($('import-file')) $('import-file').addEventListener('change', onImportFile);
+  if ($('import-confirm')) $('import-confirm').addEventListener('change', syncImportSubmit);
+  if ($('import-submit')) $('import-submit').addEventListener('click', runImport);
+  if ($('undo-btn')) $('undo-btn').addEventListener('click', () => runUndo());
+
   window.addEventListener('beforeunload', (event) => {
+    if (A.leaving) return;
     const csv = $('csv-input');
     if (A.draft.length || (csv && csv.value.trim())) {
       event.preventDefault();
       event.returnValue = '';
+    }
+  });
+
+  /* In-app guard for links, so a staged draft is never lost by a stray click. */
+  document.addEventListener('click', async (event) => {
+    if (!A.draft.length || event.defaultPrevented) return;
+
+    const link = event.target.closest('a[href]');
+    if (!link || link.hasAttribute('download')) return;
+
+    let url;
+    try {
+      url = new URL(link.href, window.location.href);
+    } catch (error) {
+      return;
+    }
+    if (!/^https?:$/.test(url.protocol)) return;
+    if (url.origin === window.location.origin &&
+        url.pathname === window.location.pathname &&
+        url.search === window.location.search) {
+      return;
+    }
+
+    event.preventDefault();
+    const count = A.draft.length;
+    const confirmed = await confirmAction({
+      title: 'Leave with staged rows?',
+      message: `${count} unsaved ${count === 1 ? 'row' : 'rows'} will be discarded. Nothing has been written to the server.`,
+      confirmLabel: 'Leave'
+    });
+    if (confirmed) {
+      A.leaving = true;
+      window.location.assign(link.href);
     }
   });
 }
