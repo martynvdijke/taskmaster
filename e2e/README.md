@@ -19,7 +19,30 @@ e2e/
 single Chromium project. Because every test shares one SQLite database the
 suite runs with `workers: 1` and `fullyParallel: false`; each test starts from a
 clean slate through the `admin` fixture, which resets people, teams, episodes,
-the admin password override and the Umami settings before (and after) it runs.
+the admin password override, the Umami settings and the ranking tie-break
+before (and after) it runs.
+
+## Coverage
+
+The specs are grouped by surface:
+
+| Spec file | Covers |
+| --- | --- |
+| `public.spec.ts` | Hero stats, standings, charts and the episode breakdown |
+| `admin-auth.spec.ts` | Login, session cookie and sign-out |
+| `admin-password.spec.ts` | Password change and recovery reset |
+| `admin-people-teams.spec.ts` | Cast CRUD and person/team photos |
+| `admin-scoring.spec.ts` | Task-scoped score replacement |
+| `admin-umami.spec.ts` | Analytics tracker settings |
+| `live-mode.spec.ts` | Chrome-free live/TV board and its `/api/state` polling |
+| `player-profile.spec.ts` | `?player=` deep links, records, task picks and focus/URL handling |
+| `episode-recap.spec.ts` | `?recap=` read-only recap, metadata and task matrix |
+| `derived-metrics.spec.ts` | `firsts`, `currentStreak` and `episodesScored` in state and UI |
+| `admin-undo.spec.ts` | Toast Undo restores scores, plus the 409 "Nothing to undo" path |
+| `admin-backups.spec.ts` | Snapshot list, "Back up now" ordering and download headers |
+| `admin-export-import.spec.ts` | Export JSON shape, confirm-gated import and round-trip |
+| `admin-tie-break.spec.ts` | Tie-break select, persistence and leaderboard reordering |
+| `admin-feature-detection.spec.ts` | Missing phase-one endpoints hide their UI without console errors |
 
 ## First-time setup
 

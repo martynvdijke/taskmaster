@@ -55,7 +55,15 @@ export interface PublicState {
     points: number;
   }>;
   leaderboard: {
-    individuals: Array<{ personId: number; name: string; points: number }>;
+    individuals: Array<{
+      personId: number;
+      name: string;
+      points: number;
+      rank?: number;
+      firsts?: number;
+      currentStreak?: number;
+      episodesScored?: number;
+    }>;
     teams: Array<{
       id: number;
       teamId: number;
@@ -65,6 +73,9 @@ export interface PublicState {
       memberPoints: number;
       totalPoints: number;
       rank: number;
+      firsts?: number;
+      currentStreak?: number;
+      episodesScored?: number;
     }>;
   };
   series: Array<{ episodeId: number; number: number; points: Record<string, number> }>;
@@ -84,6 +95,10 @@ async function resetState(request: APIRequestContext) {
 
   const umami = await request.put('/api/admin/umami', { data: UMAMI_DEFAULTS });
   expect(umami.ok(), 'umami reset should succeed').toBeTruthy();
+
+  // The ranking tie-break is global, so restore the documented default too.
+  const ranking = await request.put('/api/admin/ranking', { data: { tieBreak: 'wins' } });
+  expect(ranking.ok(), 'ranking reset should succeed').toBeTruthy();
 
   const stateRes = await request.get('/api/state');
   expect(stateRes.ok()).toBeTruthy();
