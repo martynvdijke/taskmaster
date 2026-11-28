@@ -1233,6 +1233,84 @@ func TestPersonEmailAPI(t *testing.T) {
 	}
 }
 
+func TestAdminPutUpdatesAndTeamList(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+
+	alice := e.createPersonWithEmail("Alice", "alice@example.com")
+	reds := e.createTeam("Reds", alice.ID)
+
+	// PUT mirrors PATCH for people so the console's inline editor works.
+	status, data, _ := e.request("PUT", fmt.Sprintf("/api/admin/people/%d", alice.ID),
+		map[string]string{"name": "Alicia", "email": "a@b.co"})
+	if status != http.StatusOK {
+		t.Fatalf("put person = %d (%s)", status, data)
+	}
+	person := decodeBody[store.Person](t, data)
+	if person.Name != "Alicia" || person.Email != "a@b.co" {
+		t.Errorf("put person = %+v, want Alicia <a@b.co>", person)
+	}
+
+	status, data, _ = e.request("PUT", "/api/admin/people/9999", map[string]string{"name": "Ghost"})
+	if status != http.StatusNotFound {
+		t.Errorf("put missing person = %d, want 404 (%s)", status, data)
+	}
+	status, _ = e.requestAs("PUT", fmt.Sprintf("/api/admin/people/%d", alice.ID),
+		map[string]string{"name": "Anon"}, nil)
+	if status != http.StatusUnauthorized {
+		t.Errorf("unauthenticated put person = %d, want 401", status)
+	}
+
+	// PUT mirrors PATCH for teams, including member replacement.
+	status, data, _ = e.request("PUT", fmt.Sprintf("/api/admin/teams/%d", reds),
+		map[string]any{"name": "Blues", "memberIds": []int64{alice.ID}})
+	if status != http.StatusOK {
+		t.Fatalf("put team = %d (%s)", status, data)
+	}
+	team := decodeBody[store.Team](t, data)
+	if team.Name != "Blues" || len(team.MemberIDs) != 1 || team.MemberIDs[0] != alice.ID {
+		t.Errorf("put team = %+v, want Blues with member %d", team, alice.ID)
+	}
+
+	status, data, _ = e.request("PUT", "/api/admin/teams/9999", map[string]any{"name": "Ghost"})
+	if status != http.StatusNotFound {
+		t.Errorf("put missing team = %d, want 404 (%s)", status, data)
+	}
+
+	// GET /api/admin/teams mirrors the people list shape.
+	status, data, _ = e.request("GET", "/api/admin/teams", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list teams = %d (%s)", status, data)
+	}
+	var teams []store.Team
+	if err := json.Unmarshal(data, &teams); err != nil {
+		t.Fatalf("decode teams list: %v (%s)", err, data)
+	}
+	var listed *store.Team
+	for i := range teams {
+		if teams[i].ID == reds {
+			listed = &teams[i]
+		}
+	}
+	if listed == nil {
+		t.Fatalf("team %d missing from GET /api/admin/teams", reds)
+	}
+	if listed.Name != "Blues" || len(listed.MemberIDs) != 1 || listed.MemberIDs[0] != alice.ID {
+		t.Errorf("listed team = %+v, want Blues with member %d", *listed, alice.ID)
+	}
+
+	status, _ = e.requestAs("GET", "/api/admin/teams", nil, nil)
+	if status != http.StatusUnauthorized {
+		t.Errorf("unauthenticated list teams = %d, want 401", status)
+	}
+
+	// An id path is not a collection path: GET is not implemented there.
+	status, _, _ = e.request("GET", "/api/admin/teams/1", nil)
+	if status != http.StatusMethodNotAllowed {
+		t.Errorf("GET /api/admin/teams/1 = %d, want 405", status)
+	}
+}
+
 func TestAdminPasswordChangeLoginReset(t *testing.T) {
 	e := newEnv(t)
 	e.login()

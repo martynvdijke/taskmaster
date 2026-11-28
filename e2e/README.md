@@ -62,11 +62,7 @@ it installs Go and Node, runs `npm ci`, installs Chromium with its system
 dependencies and runs `npm run test:e2e`. Artifacts on failure include the
 Playwright trace, a screenshot and the HTML report.
 
-## Notes / known gaps
+## Notes
 
-- The console's inline *edit* forms for people and teams still issue `PUT` while
-  the server only registers `PATCH`, so editing is covered through the API
-  contract and the console's rendering of the result. This is tracked as an app
-  bug, not a test gap.
 - Tests block non-localhost requests, which keeps the seeded Umami tracker and
   the Google Fonts request from affecting load timing.

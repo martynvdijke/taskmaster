@@ -37,36 +37,62 @@ test.describe('people & teams admin', () => {
     expect(person?.email).toBe('person.one@e2e.test');
   });
 
-  test('edits a person name and email through the API and the console reflects it', async ({
-    page,
-    admin,
-  }) => {
+  test('edits a person and a team inline through the console', async ({ page, admin }) => {
     const person = await createPerson(admin, 'Edit Before E2E', 'before@e2e.test');
+    const second = await createPerson(admin, 'Edit Member E2E');
+    const team = await createTeam(admin, 'Edit Team Before E2E', [person.id]);
     await loginUI(page);
 
+    // Person edit: the inline form submits PUT.
     const item = page
       .locator('#people-list .admin-item--person')
       .filter({ hasText: 'Edit Before E2E' });
     await expect(item).toBeVisible();
+    await item.locator('[data-action="edit-person"]').click();
+    await page.locator(`#edit-person-name-${person.id}`).fill('Edit After E2E');
+    await page.locator(`#edit-person-email-${person.id}`).fill('after@e2e.test');
+    await page
+      .locator(`form[data-edit-person="${person.id}"]`)
+      .getByRole('button', { name: 'Save changes' })
+      .click();
 
-    // NOTE: the console's inline edit form still sends PUT while the server
-    // only registers PATCH, so the supported contract is exercised here.
-    const updated = await admin.patch(`/api/admin/people/${person.id}`, {
-      data: { name: 'Edit After E2E', email: 'after@e2e.test' },
-    });
-    expect(updated.ok()).toBeTruthy();
-
-    await page.reload();
-    const refreshed = page
+    const refreshedPerson = page
       .locator('#people-list .admin-item--person')
       .filter({ hasText: 'Edit After E2E' });
-    await expect(refreshed).toBeVisible();
-    await expect(refreshed.locator('.email-badge')).toHaveText('after@e2e.test');
+    await expect(refreshedPerson).toBeVisible();
+    await expect(refreshedPerson.locator('.email-badge')).toHaveText('after@e2e.test');
+
+    // Team edit: same PUT path, including membership changes.
+    const teamItem = page
+      .locator('#teams-list .admin-item--team')
+      .filter({ hasText: 'Edit Team Before E2E' });
+    await expect(teamItem).toBeVisible();
+    await teamItem.locator('[data-action="edit-team"]').click();
+    await page.locator(`#edit-team-name-${team.id}`).fill('Edit Team After E2E');
+    await page
+      .locator(`form[data-edit-team="${team.id}"]`)
+      .locator(`input[name="edit-team-member"][value="${second.id}"]`)
+      .check();
+    await page
+      .locator(`form[data-edit-team="${team.id}"]`)
+      .getByRole('button', { name: 'Save team' })
+      .click();
+
+    const refreshedTeam = page
+      .locator('#teams-list .admin-item--team')
+      .filter({ hasText: 'Edit Team After E2E' });
+    await expect(refreshedTeam).toBeVisible();
+    await expect(refreshedTeam).toContainText('2 members');
 
     const state = await getState(admin);
-    const stored = state.people.find((p) => p.id === person.id);
-    expect(stored?.name).toBe('Edit After E2E');
-    expect(stored?.email).toBe('after@e2e.test');
+    const storedPerson = state.people.find((p) => p.id === person.id);
+    expect(storedPerson?.name).toBe('Edit After E2E');
+    expect(storedPerson?.email).toBe('after@e2e.test');
+    const storedTeam = state.teams.find((t) => t.id === team.id);
+    expect(storedTeam?.name).toBe('Edit Team After E2E');
+    expect([...(storedTeam?.memberIds ?? [])].sort((a, b) => a - b)).toEqual(
+      [person.id, second.id].sort((a, b) => a - b),
+    );
   });
 
   test('rejects an email longer than 254 characters with a visible error', async ({
@@ -176,6 +202,16 @@ test.describe('people & teams admin', () => {
     const team = state.teams.find((t) => t.name === 'Roster Team E2E');
     expect(team).toBeTruthy();
     expect([...(team?.memberIds ?? [])].sort((a, b) => a - b)).toEqual(
+      [alice.id, bob.id].sort((a, b) => a - b),
+    );
+
+    // GET /api/admin/teams mirrors the people list contract.
+    const list = await admin.get('/api/admin/teams');
+    expect(list.status()).toBe(200);
+    const listed = (await list.json()) as Array<{ id: number; name: string; memberIds: number[] }>;
+    const listedTeam = listed.find((entry) => entry.id === team?.id);
+    expect(listedTeam?.name).toBe('Roster Team E2E');
+    expect([...(listedTeam?.memberIds ?? [])].sort((a, b) => a - b)).toEqual(
       [alice.id, bob.id].sort((a, b) => a - b),
     );
   });

@@ -453,7 +453,7 @@ function renderUploadHint() {
     ? A.state.scores.filter((score) => score.episodeId === episode.id).length
     : 0;
   const date = formatDate(episode.playedOn) || 'no date recorded';
-  hint.textContent = `${episodeLabel(episode)} · ${date} · ${episode.tasks.length} ${episode.tasks.length === 1 ? 'task' : 'tasks'} · ${existing} existing ${existing === 1 ? 'score' : 'scores'} will be replaced.`;
+  hint.textContent = `${episodeLabel(episode)} · ${date} · ${episode.tasks.length} ${episode.tasks.length === 1 ? 'task' : 'tasks'} · ${existing} existing ${existing === 1 ? 'score' : 'scores'}; only the tasks you stage are replaced.`;
 }
 
 function draftRow(row) {
@@ -1037,14 +1037,20 @@ async function saveEpisodeScores() {
   const episode = findEpisode(A.uploadEpisodeId);
   if (!episode) return;
 
-  const existing = A.state.scores.filter((score) => score.episodeId === episode.id).length;
   const count = A.draft.length;
-  const existingPart = existing
-    ? `This deletes all ${existing} existing ${existing === 1 ? 'score' : 'scores'} for ${episodeLabel(episode)} and writes ${count} staged ${count === 1 ? 'score' : 'scores'}.`
-    : `This writes ${count} staged ${count === 1 ? 'score' : 'scores'} to ${episodeLabel(episode)}. There are no existing scores to delete.`;
+  const stagedTasks = new Set(
+    A.draft.filter((row) => row.taskId != null).map((row) => row.taskId)
+  ).size;
+  const stagedGeneral = A.draft.some((row) => row.taskId == null);
+  const scopes = [
+    stagedTasks
+      ? (stagedTasks === 1 ? 'one task' : `${stagedTasks} tasks`)
+      : '',
+    stagedGeneral ? 'the episode-level scores' : ''
+  ].filter(Boolean).join(' and ');
   const confirmed = await confirmAction({
-    title: `Replace scores for Episode ${episode.number}?`,
-    message: `${existingPart} It cannot be undone.`,
+    title: `Replace staged scores for Episode ${episode.number}?`,
+    message: `This replaces the scores for ${scopes} in ${episodeLabel(episode)} and writes ${count} staged ${count === 1 ? 'score' : 'scores'}. Every other task in the episode keeps its scores. It cannot be undone.`,
     confirmLabel: 'Replace scores'
   });
   if (!confirmed) return;

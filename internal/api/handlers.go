@@ -93,6 +93,16 @@ type teamBody struct {
 	MemberIDs []int64 `json:"memberIds"`
 }
 
+// handleListTeams returns every team with its member ids and photo URL.
+func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
+	teams, err := s.st.ListTeams(r.Context())
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, teams)
+}
+
 func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
 	var body teamBody
 	if !decodeJSON(w, r, &body) {
