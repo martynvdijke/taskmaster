@@ -28,6 +28,10 @@ func (e *ConflictError) Error() string { return e.Msg }
 // ErrNotFound is returned when a referenced row does not exist.
 var ErrNotFound = errors.New("not found")
 
+// ErrNothingToUndo is returned when the mutation journal has no entry that can
+// be undone.
+var ErrNothingToUndo = errors.New("nothing to undo")
+
 func invalid(msg string) error { return &ValidationError{Msg: msg} }
 
 func conflict(msg string) error { return &ConflictError{Msg: msg} }
@@ -85,23 +89,29 @@ type ScoreInput struct {
 
 // LeaderboardPerson is one individual leaderboard row.
 type LeaderboardPerson struct {
-	PersonID int64  `json:"personId"`
-	Name     string `json:"name"`
-	Points   int64  `json:"points"`
+	PersonID       int64  `json:"personId"`
+	Name           string `json:"name"`
+	Points         int64  `json:"points"`
+	Firsts         int    `json:"firsts"`
+	CurrentStreak  int    `json:"currentStreak"`
+	EpisodesScored int    `json:"episodesScored"`
 }
 
 // TeamRank is one team leaderboard row. Points counts direct team scores only,
 // MemberPoints aggregates scores earned by the team's members and TotalPoints
 // combines both. ID and TeamID both identify the team for compatibility.
 type TeamRank struct {
-	ID           int64   `json:"id"`
-	TeamID       int64   `json:"teamId"`
-	Name         string  `json:"name"`
-	MemberIDs    []int64 `json:"memberIds"`
-	Points       int     `json:"points"`
-	MemberPoints int     `json:"memberPoints"`
-	TotalPoints  int     `json:"totalPoints"`
-	Rank         int     `json:"rank"`
+	ID             int64   `json:"id"`
+	TeamID         int64   `json:"teamId"`
+	Name           string  `json:"name"`
+	MemberIDs      []int64 `json:"memberIds"`
+	Points         int     `json:"points"`
+	MemberPoints   int     `json:"memberPoints"`
+	TotalPoints    int     `json:"totalPoints"`
+	Rank           int     `json:"rank"`
+	Firsts         int     `json:"firsts"`
+	CurrentStreak  int     `json:"currentStreak"`
+	EpisodesScored int     `json:"episodesScored"`
 }
 
 // LeaderboardTeam is kept as an alias for existing callers.
@@ -142,6 +152,10 @@ type State struct {
 	TeamEpisodeDistribution []SeriesPoint `json:"teamEpisodeDistribution"`
 	TaskSeries              []SeriesPoint `json:"taskSeries"`
 	TaskEpisodeDistribution []SeriesPoint `json:"taskEpisodeDistribution"`
+
+	// tieBreak is the configured ranking tie-break ("wins" or "name"). It is
+	// unexported so it never appears in the public state payload.
+	tieBreak string
 }
 
 // UmamiSettings controls the optional Umami analytics tracker.
@@ -154,7 +168,8 @@ type UmamiSettings struct {
 
 // Store wraps a SQLite database.
 type Store struct {
-	db *sql.DB
+	db   *sql.DB
+	path string
 }
 
 // Open opens (and migrates) the SQLite database at path.
@@ -177,7 +192,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
-	s := &Store{db: db}
+	s := &Store{db: db, path: path}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
@@ -248,6 +263,16 @@ CREATE TABLE IF NOT EXISTS umami_settings (
 );
 INSERT OR IGNORE INTO umami_settings(id, enabled, tracker_url, website_id, enable_admin_tracking)
 VALUES (1, 1, 'https://umami.vandijke.xyz', '726a394e-0afb-4856-b6a1-af5ccb0532a9', 0);
+
+CREATE TABLE IF NOT EXISTS mutation_journal (
+	id       INTEGER PRIMARY KEY AUTOINCREMENT,
+	kind     TEXT NOT NULL,
+	scope_id INTEGER NOT NULL DEFAULT 0,
+	at       TEXT NOT NULL,
+	payload  TEXT NOT NULL DEFAULT '{}',
+	undone   INTEGER NOT NULL DEFAULT 0,
+	summary  TEXT NOT NULL DEFAULT ''
+);
 `
 
 func (s *Store) migrate() error {
@@ -266,6 +291,7 @@ func (s *Store) migrate() error {
 		{"person", "email", "TEXT NOT NULL DEFAULT ''"},
 		{"team", "photo_mime", "TEXT NOT NULL DEFAULT ''"},
 		{"team", "photo_data", "BLOB"},
+		{"admin_settings", "ranking_tiebreak", "TEXT NOT NULL DEFAULT 'wins'"},
 	}
 	for _, c := range columns {
 		if err := s.ensureColumn(c.table, c.column, c.ddl); err != nil {
@@ -1070,6 +1096,26 @@ func (s *Store) CreateScores(ctx context.Context, inputs []ScoreInput) (int, err
 		return 0, err
 	}
 	defer tx.Rollback()
+	if len(inputs) > 0 {
+		episodeIDs := make([]int64, 0, len(inputs))
+		seen := map[int64]bool{}
+		for _, in := range inputs {
+			if !seen[in.EpisodeID] {
+				seen[in.EpisodeID] = true
+				episodeIDs = append(episodeIDs, in.EpisodeID)
+			}
+		}
+		clause, args := inClause("episode_id", episodeIDs)
+		prior, err := scoresTx(ctx, tx,
+			`SELECT id, episode_id, task_id, person_id, team_id, points FROM score WHERE `+clause+` ORDER BY id`, args...)
+		if err != nil {
+			return 0, err
+		}
+		if err := recordJournalTx(ctx, tx, "scores_create", 0,
+			journalPayload{Score: &scoreUndo{ByEpisode: episodeIDs, Scores: prior}}, "create scores"); err != nil {
+			return 0, err
+		}
+	}
 	n, err := insertScores(ctx, tx, inputs)
 	if err != nil {
 		return 0, err
@@ -1098,6 +1144,15 @@ func (s *Store) ReplaceEpisodeScores(ctx context.Context, episodeID int64, input
 		return 0, invalid("episode not found")
 	}
 	if err != nil {
+		return 0, err
+	}
+	prior, err := scoresTx(ctx, tx,
+		`SELECT id, episode_id, task_id, person_id, team_id, points FROM score WHERE episode_id = ? ORDER BY id`, episodeID)
+	if err != nil {
+		return 0, err
+	}
+	if err := recordJournalTx(ctx, tx, "episode_scores", episodeID,
+		journalPayload{Score: &scoreUndo{ByEpisode: []int64{episodeID}, Scores: prior}}, "replace episode scores"); err != nil {
 		return 0, err
 	}
 	if len(inputs) == 0 {
@@ -1152,6 +1207,15 @@ func (s *Store) ReplaceTaskScores(ctx context.Context, taskID int64, inputs []Sc
 	if err != nil {
 		return 0, err
 	}
+	prior, err := scoresTx(ctx, tx,
+		`SELECT id, episode_id, task_id, person_id, team_id, points FROM score WHERE task_id = ? ORDER BY id`, taskID)
+	if err != nil {
+		return 0, err
+	}
+	if err := recordJournalTx(ctx, tx, "task_scores", taskID,
+		journalPayload{Score: &scoreUndo{ByTask: []int64{taskID}, Scores: prior}}, "replace task scores"); err != nil {
+		return 0, err
+	}
 	scoped := make([]ScoreInput, len(inputs))
 	tid := taskID
 	for i, in := range inputs {
@@ -1172,9 +1236,40 @@ func (s *Store) ReplaceTaskScores(ctx context.Context, taskID int64, inputs []Sc
 	return n, nil
 }
 
-// DeleteScore deletes one score.
+// DeleteScore deletes one score, journaling the deleted row for undo.
 func (s *Store) DeleteScore(ctx context.Context, id int64) error {
-	return s.deleteOne(ctx, `DELETE FROM score WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	prior, err := scoresTx(ctx, tx,
+		`SELECT id, episode_id, task_id, person_id, team_id, points FROM score WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if len(prior) == 0 {
+		return ErrNotFound
+	}
+	if err := recordJournalTx(ctx, tx, "score_delete", id,
+		journalPayload{Score: &scoreUndo{ByID: []int64{id}, Scores: prior}}, "delete score"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM score WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// inClause builds "column IN (?, ...)" plus its arguments.
+func inClause(column string, ids []int64) (string, []any) {
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	return column + " IN (" + strings.Join(placeholders, ",") + ")", args
 }
 
 func (s *Store) deleteOne(ctx context.Context, query string, id int64) error {
@@ -1229,6 +1324,11 @@ func (s *Store) State(ctx context.Context) (State, error) {
 		scores = []Score{}
 	}
 	st := State{People: people, Teams: teams, Episodes: episodes, Scores: scores}
+	ranking, err := s.GetRankingSettings(ctx)
+	if err != nil {
+		return State{}, err
+	}
+	st.tieBreak = ranking.TieBreak
 	st.Leaderboard, st.Series = ComputeRankings(&st)
 	return st, nil
 }
@@ -1269,7 +1369,17 @@ func (s *Store) ListScores(ctx context.Context) ([]Score, error) {
 // Team scores award their points to every member on the individual board and in
 // the cumulative series; the team board counts direct team scores (Points),
 // scores earned by members (MemberPoints) and their sum (TotalPoints).
+//
+// Each row also reports firsts (episodes where the row held the episode maximum,
+// ties count for everyone tied), currentStreak (consecutive most recent scored
+// episodes with positive points, counted back from the newest scored episode)
+// and episodesScored (episodes with non-zero points).
 func ComputeRankings(st *State) (Leaderboard, []SeriesRow) {
+	tieBreak := st.tieBreak
+	if tieBreak != "name" {
+		tieBreak = "wins"
+	}
+
 	members := map[int64][]int64{}     // team id -> person ids
 	personTeams := map[int64][]int64{} // person id -> team ids
 	for _, t := range st.Teams {
@@ -1303,50 +1413,9 @@ func ComputeRankings(st *State) (Leaderboard, []SeriesRow) {
 		}
 	}
 
-	lb := Leaderboard{Individuals: []LeaderboardPerson{}, Teams: []TeamRank{}}
-	for _, p := range st.People {
-		lb.Individuals = append(lb.Individuals, LeaderboardPerson{PersonID: p.ID, Name: p.Name, Points: personPoints[p.ID]})
-	}
-	sort.SliceStable(lb.Individuals, func(i, j int) bool {
-		a, b := lb.Individuals[i], lb.Individuals[j]
-		if a.Points != b.Points {
-			return a.Points > b.Points
-		}
-		return a.Name < b.Name
-	})
-	for _, t := range st.Teams {
-		tr := TeamRank{
-			ID:           t.ID,
-			TeamID:       t.ID,
-			Name:         t.Name,
-			MemberIDs:    append([]int64(nil), t.MemberIDs...),
-			Points:       int(teamPoints[t.ID]),
-			MemberPoints: int(teamMemberPoints[t.ID]),
-		}
-		tr.TotalPoints = tr.Points + tr.MemberPoints
-		lb.Teams = append(lb.Teams, tr)
-	}
-	sort.SliceStable(lb.Teams, func(i, j int) bool {
-		a, b := lb.Teams[i], lb.Teams[j]
-		if a.TotalPoints != b.TotalPoints {
-			return a.TotalPoints > b.TotalPoints
-		}
-		if a.Points != b.Points {
-			return a.Points > b.Points
-		}
-		return a.Name < b.Name
-	})
-	lastTotal := 0
-	rank := 0
-	for i := range lb.Teams {
-		if i == 0 || lb.Teams[i].TotalPoints != lastTotal {
-			rank = i + 1
-			lastTotal = lb.Teams[i].TotalPoints
-		}
-		lb.Teams[i].Rank = rank
-	}
-
-	// Series: episodes in number/id order; cumulative points through each episode.
+	// Episodes in number/id order, with per-episode points for people, teams
+	// and tasks. The maps hold a zero entry for every row so series agree with
+	// the leaderboard.
 	episodes := append([]Episode(nil), st.Episodes...)
 	sort.SliceStable(episodes, func(i, j int) bool {
 		if episodes[i].Number != episodes[j].Number {
@@ -1354,44 +1423,42 @@ func ComputeRankings(st *State) (Leaderboard, []SeriesRow) {
 		}
 		return episodes[i].ID < episodes[j].ID
 	})
+	allTaskIDs := []int64{}
+	for _, ep := range st.Episodes {
+		for _, tk := range ep.Tasks {
+			allTaskIDs = append(allTaskIDs, tk.ID)
+		}
+	}
 	byEpisode := map[int64][]Score{}
 	for _, sc := range st.Scores {
 		byEpisode[sc.EpisodeID] = append(byEpisode[sc.EpisodeID], sc)
 	}
-	cumulative := map[int64]int64{}
-	for _, p := range st.People {
-		cumulative[p.ID] = 0
+
+	type episodePoints struct {
+		person map[int64]int64
+		team   map[int64]int64
+		task   map[int64]int64
 	}
-	cumulativeTeam := map[int64]int64{}
-	for _, t := range st.Teams {
-		cumulativeTeam[t.ID] = 0
-	}
-	cumulativeTask := map[int64]int64{}
-	for _, ep := range st.Episodes {
-		for _, tk := range ep.Tasks {
-			cumulativeTask[tk.ID] = 0
-		}
-	}
-	series := []SeriesRow{}
-	teamSeries := []SeriesPoint{}
-	episodeDistribution := []SeriesPoint{}
-	teamEpisodeDistribution := []SeriesPoint{}
-	taskSeries := []SeriesPoint{}
-	taskEpisodeDistribution := []SeriesPoint{}
-	for _, ep := range episodes {
-		personEp := map[int64]int64{}
-		teamEp := map[int64]int64{}
-		taskEp := map[int64]int64{}
+	epData := make([]episodePoints, len(episodes))
+	epScored := make([]bool, len(episodes))
+	for i, ep := range episodes {
+		personEp := make(map[int64]int64, len(st.People))
 		for _, p := range st.People {
 			personEp[p.ID] = 0
 		}
+		teamEp := make(map[int64]int64, len(st.Teams))
 		for _, t := range st.Teams {
 			teamEp[t.ID] = 0
 		}
-		for tid := range cumulativeTask {
+		taskEp := make(map[int64]int64, len(allTaskIDs))
+		for _, tid := range allTaskIDs {
 			taskEp[tid] = 0
 		}
-		for _, sc := range byEpisode[ep.ID] {
+		scores := byEpisode[ep.ID]
+		if len(scores) > 0 {
+			epScored[i] = true
+		}
+		for _, sc := range scores {
 			if sc.TaskID != nil {
 				taskEp[*sc.TaskID] += sc.Points
 			}
@@ -1408,10 +1475,127 @@ func ComputeRankings(st *State) (Leaderboard, []SeriesRow) {
 				}
 			}
 		}
+		epData[i] = episodePoints{person: personEp, team: teamEp, task: taskEp}
+	}
 
-		points := make(map[string]int64, len(personEp))
-		distribution := make(map[string]int, len(personEp))
-		for pid, v := range personEp {
+	// Per-row episode statistics.
+	personFirsts := map[int64]int{}
+	personScoredCount := map[int64]int{}
+	teamFirsts := map[int64]int{}
+	teamScoredCount := map[int64]int{}
+	personSeries := make([]map[int64]int64, len(episodes))
+	teamSeriesPts := make([]map[int64]int64, len(episodes))
+	for i := range epData {
+		personSeries[i] = epData[i].person
+		teamSeriesPts[i] = epData[i].team
+		if !epScored[i] {
+			continue
+		}
+		if maxP, ok := episodeMax(epData[i].person); ok {
+			for pid, v := range epData[i].person {
+				if v == maxP {
+					personFirsts[pid]++
+				}
+			}
+		}
+		if maxP, ok := episodeMax(epData[i].team); ok {
+			for tid, v := range epData[i].team {
+				if v == maxP {
+					teamFirsts[tid]++
+				}
+			}
+		}
+		for pid, v := range epData[i].person {
+			if v != 0 {
+				personScoredCount[pid]++
+			}
+		}
+		for tid, v := range epData[i].team {
+			if v != 0 {
+				teamScoredCount[tid]++
+			}
+		}
+	}
+
+	lb := Leaderboard{Individuals: []LeaderboardPerson{}, Teams: []TeamRank{}}
+	for _, p := range st.People {
+		lb.Individuals = append(lb.Individuals, LeaderboardPerson{
+			PersonID:       p.ID,
+			Name:           p.Name,
+			Points:         personPoints[p.ID],
+			Firsts:         personFirsts[p.ID],
+			CurrentStreak:  currentStreak(personSeries, epScored, p.ID),
+			EpisodesScored: personScoredCount[p.ID],
+		})
+	}
+	sort.SliceStable(lb.Individuals, func(i, j int) bool {
+		a, b := lb.Individuals[i], lb.Individuals[j]
+		if a.Points != b.Points {
+			return a.Points > b.Points
+		}
+		if tieBreak == "wins" && a.Firsts != b.Firsts {
+			return a.Firsts > b.Firsts
+		}
+		return a.Name < b.Name
+	})
+	for _, t := range st.Teams {
+		tr := TeamRank{
+			ID:             t.ID,
+			TeamID:         t.ID,
+			Name:           t.Name,
+			MemberIDs:      append([]int64(nil), t.MemberIDs...),
+			Points:         int(teamPoints[t.ID]),
+			MemberPoints:   int(teamMemberPoints[t.ID]),
+			Firsts:         teamFirsts[t.ID],
+			CurrentStreak:  currentStreak(teamSeriesPts, epScored, t.ID),
+			EpisodesScored: teamScoredCount[t.ID],
+		}
+		tr.TotalPoints = tr.Points + tr.MemberPoints
+		lb.Teams = append(lb.Teams, tr)
+	}
+	sort.SliceStable(lb.Teams, func(i, j int) bool {
+		a, b := lb.Teams[i], lb.Teams[j]
+		if a.TotalPoints != b.TotalPoints {
+			return a.TotalPoints > b.TotalPoints
+		}
+		if tieBreak == "wins" && a.Firsts != b.Firsts {
+			return a.Firsts > b.Firsts
+		}
+		return a.Name < b.Name
+	})
+	lastTotal := 0
+	rank := 0
+	for i := range lb.Teams {
+		if i == 0 || lb.Teams[i].TotalPoints != lastTotal {
+			rank = i + 1
+			lastTotal = lb.Teams[i].TotalPoints
+		}
+		lb.Teams[i].Rank = rank
+	}
+
+	// Series: cumulative points through each episode.
+	cumulative := map[int64]int64{}
+	for _, p := range st.People {
+		cumulative[p.ID] = 0
+	}
+	cumulativeTeam := map[int64]int64{}
+	for _, t := range st.Teams {
+		cumulativeTeam[t.ID] = 0
+	}
+	cumulativeTask := map[int64]int64{}
+	for _, tid := range allTaskIDs {
+		cumulativeTask[tid] = 0
+	}
+	series := []SeriesRow{}
+	teamSeries := []SeriesPoint{}
+	episodeDistribution := []SeriesPoint{}
+	teamEpisodeDistribution := []SeriesPoint{}
+	taskSeries := []SeriesPoint{}
+	taskEpisodeDistribution := []SeriesPoint{}
+	for i, ep := range episodes {
+		distribution := make(map[string]int, len(epData[i].person))
+		points := make(map[string]int64, len(epData[i].person))
+		for pid, v := range epData[i].person {
 			cumulative[pid] += v
 			points[fmt.Sprintf("%d", pid)] = cumulative[pid]
 			distribution[fmt.Sprintf("%d", pid)] = int(v)
@@ -1421,9 +1605,9 @@ func ComputeRankings(st *State) (Leaderboard, []SeriesRow) {
 			EpisodeID: ep.ID, EpisodeNumber: ep.Number, EpisodeName: ep.Name, Points: distribution,
 		})
 
-		teamPointsMap := make(map[string]int, len(teamEp))
-		teamDistribution := make(map[string]int, len(teamEp))
-		for tid, v := range teamEp {
+		teamPointsMap := make(map[string]int, len(epData[i].team))
+		teamDistribution := make(map[string]int, len(epData[i].team))
+		for tid, v := range epData[i].team {
 			cumulativeTeam[tid] += v
 			teamPointsMap[fmt.Sprintf("%d", tid)] = int(cumulativeTeam[tid])
 			teamDistribution[fmt.Sprintf("%d", tid)] = int(v)
@@ -1435,9 +1619,9 @@ func ComputeRankings(st *State) (Leaderboard, []SeriesRow) {
 			EpisodeID: ep.ID, EpisodeNumber: ep.Number, EpisodeName: ep.Name, Points: teamDistribution,
 		})
 
-		taskPointsMap := make(map[string]int, len(taskEp))
-		taskDistribution := make(map[string]int, len(taskEp))
-		for tid, v := range taskEp {
+		taskPointsMap := make(map[string]int, len(epData[i].task))
+		taskDistribution := make(map[string]int, len(epData[i].task))
+		for tid, v := range epData[i].task {
 			cumulativeTask[tid] += v
 			taskPointsMap[fmt.Sprintf("%d", tid)] = int(cumulativeTask[tid])
 			taskDistribution[fmt.Sprintf("%d", tid)] = int(v)
@@ -1455,6 +1639,46 @@ func ComputeRankings(st *State) (Leaderboard, []SeriesRow) {
 	st.TaskSeries = taskSeries
 	st.TaskEpisodeDistribution = taskEpisodeDistribution
 	return lb, series
+}
+
+// episodeMax returns the maximum row value for one episode. ok is false when
+// every row is zero, so an episode with no real points (or only zero point
+// awards) does not hand firsts to everyone.
+func episodeMax(points map[int64]int64) (int64, bool) {
+	first := true
+	var max int64
+	nonZero := false
+	for _, v := range points {
+		if first || v > max {
+			max = v
+			first = false
+		}
+		if v != 0 {
+			nonZero = true
+		}
+	}
+	return max, nonZero
+}
+
+// currentStreak counts consecutive episodes with positive points, walking back
+// from the newest episode that has any scores at all.
+func currentStreak(series []map[int64]int64, scored []bool, id int64) int {
+	start := -1
+	for i := len(scored) - 1; i >= 0; i-- {
+		if scored[i] {
+			start = i
+			break
+		}
+	}
+	streak := 0
+	for i := start; i >= 0; i-- {
+		if series[i][id] > 0 {
+			streak++
+		} else {
+			break
+		}
+	}
+	return streak
 }
 
 // ---------- Admin settings ----------

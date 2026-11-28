@@ -67,6 +67,15 @@ func (s *Server) routes() {
 	m.Handle("GET /api/admin/umami", s.requireAuth(http.HandlerFunc(s.handleGetUmami)))
 	m.Handle("PUT /api/admin/umami", s.requireAuth(http.HandlerFunc(s.handleUpdateUmami)))
 
+	m.Handle("GET /api/admin/backups", s.requireAuth(http.HandlerFunc(s.handleListBackups)))
+	m.Handle("POST /api/admin/backups", s.requireAuth(http.HandlerFunc(s.handleCreateBackup)))
+	m.Handle("GET /api/admin/backups/{name}", s.requireAuth(http.HandlerFunc(s.handleDownloadBackup)))
+	m.Handle("POST /api/admin/undo", s.requireAuth(http.HandlerFunc(s.handleUndo)))
+	m.Handle("GET /api/admin/export", s.requireAuth(http.HandlerFunc(s.handleExport)))
+	m.Handle("POST /api/admin/import", s.requireAuth(http.HandlerFunc(s.handleImport)))
+	m.Handle("GET /api/admin/ranking", s.requireAuth(http.HandlerFunc(s.handleGetRanking)))
+	m.Handle("PUT /api/admin/ranking", s.requireAuth(http.HandlerFunc(s.handleUpdateRanking)))
+
 	m.Handle("GET /api/admin/people", s.requireAuth(http.HandlerFunc(s.handleListPeople)))
 	m.Handle("POST /api/admin/people", s.requireAuth(http.HandlerFunc(s.handleCreatePerson)))
 	m.Handle("PATCH /api/admin/people/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdatePerson)))
@@ -293,6 +302,11 @@ var exactAPIPaths = map[string]bool{
 	"/api/admin/password":               true,
 	"/api/admin/password/reset":         true,
 	"/api/admin/umami":                  true,
+	"/api/admin/backups":                true,
+	"/api/admin/undo":                   true,
+	"/api/admin/export":                 true,
+	"/api/admin/import":                 true,
+	"/api/admin/ranking":                true,
 	"/api/admin/people":                 true,
 	"/api/admin/teams":                  true,
 	"/api/admin/episodes":               true,
@@ -313,6 +327,10 @@ var idAPIPrefixes = []string{
 func (s *Server) handleAPIFallback(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	if exactAPIPaths[p] {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if rest, ok := strings.CutPrefix(p, "/api/admin/backups/"); ok && rest != "" && !strings.Contains(rest, "/") {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}

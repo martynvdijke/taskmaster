@@ -1701,3 +1701,262 @@ func TestTaskSeriesIncludesIndividualAndTeamScoresAPI(t *testing.T) {
 		t.Errorf("team leaderboard = %+v, want total 12", st.Leaderboard.Teams)
 	}
 }
+
+// ---------- admin: backups ----------
+
+func TestBackupAPI(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+
+	// Unauthenticated list is rejected.
+	if status, _ := e.requestAs("GET", "/api/admin/backups", nil, nil); status != http.StatusUnauthorized {
+		t.Errorf("unauthenticated backups = %d, want 401", status)
+	}
+
+	status, data := e.requestAs("GET", "/api/admin/backups", nil, e.auth)
+	if status != http.StatusOK {
+		t.Fatalf("list backups = %d (%s)", status, data)
+	}
+	listed := decodeBody[struct {
+		Backups []store.BackupInfo `json:"backups"`
+	}](t, data)
+	if listed.Backups == nil || len(listed.Backups) != 0 {
+		t.Errorf("initial backups = %+v, want empty array", listed.Backups)
+	}
+
+	status, data, _ = e.request("POST", "/api/admin/backups", nil)
+	if status != http.StatusCreated {
+		t.Fatalf("create backup = %d (%s)", status, data)
+	}
+	created := decodeBody[struct {
+		Backup store.BackupInfo `json:"backup"`
+	}](t, data)
+	if created.Backup.Name == "" || created.Backup.SizeBytes <= 0 {
+		t.Fatalf("created backup = %+v", created.Backup)
+	}
+
+	status, data, _ = e.request("GET", "/api/admin/backups/"+created.Backup.Name, nil)
+	if status != http.StatusOK {
+		t.Fatalf("download backup = %d (%s)", status, data)
+	}
+	if len(data) != int(created.Backup.SizeBytes) {
+		t.Errorf("downloaded %d bytes, want %d", len(data), created.Backup.SizeBytes)
+	}
+
+	// Filename validation rejects arbitrary names with 400.
+	for _, bad := range []string{"not-a-backup.db", "taskmaster.db", "taskmaster-2026.db"} {
+		status, data, _ = e.request("GET", "/api/admin/backups/"+bad, nil)
+		if status != http.StatusBadRequest {
+			t.Errorf("download %q = %d, want 400 (%s)", bad, status, data)
+		}
+	}
+}
+
+// ---------- admin: undo ----------
+
+func TestUndoAPI(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+
+	// Empty journal.
+	status, data := e.requestAs("POST", "/api/admin/undo", nil, e.auth)
+	if status != http.StatusConflict {
+		t.Fatalf("undo empty = %d, want 409 (%s)", status, data)
+	}
+	if got := decodeBody[map[string]string](t, data); got["error"] != "nothing to undo" {
+		t.Errorf("error = %q, want nothing to undo", got["error"])
+	}
+
+	alice := e.createPerson("Alice")
+	ep := e.createEpisode(1, "One")
+	task := e.createTask(ep, "Task")
+	e.addScores(map[string]any{"episodeId": ep, "taskId": task, "personId": alice, "teamId": nil, "points": 5})
+
+	status, data, _ = e.request("PUT", fmt.Sprintf("/api/admin/tasks/%d/scores", task), map[string]any{
+		"entries": []map[string]any{{"personId": alice, "points": 9}},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("replace task scores = %d (%s)", status, data)
+	}
+
+	status, data, _ = e.request("POST", "/api/admin/undo", nil)
+	if status != http.StatusOK {
+		t.Fatalf("undo = %d (%s)", status, data)
+	}
+	undone := decodeBody[struct {
+		OK     bool `json:"ok"`
+		Undone struct {
+			Kind    string `json:"kind"`
+			ScopeID int64  `json:"scopeId"`
+			At      string `json:"at"`
+		} `json:"undone"`
+	}](t, data)
+	if !undone.OK || undone.Undone.Kind != "task_scores" || undone.Undone.ScopeID != task || undone.Undone.At == "" {
+		t.Errorf("undo response = %+v", undone)
+	}
+
+	st := e.state()
+	if len(st.Scores) != 1 || st.Scores[0].Points != 5 {
+		t.Errorf("scores after undo = %+v, want original 5", st.Scores)
+	}
+
+	// The newest entry is now undone.
+	status, data, _ = e.request("POST", "/api/admin/undo", nil)
+	if status != http.StatusConflict {
+		t.Errorf("second undo = %d, want 409 (%s)", status, data)
+	}
+}
+
+// ---------- admin: export / import ----------
+
+func TestExportImportAPI(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+
+	alice := e.createPerson("Alice")
+	ep := e.createEpisode(1, "Pilot")
+	task := e.createTask(ep, "Prize")
+	e.addScores(map[string]any{"episodeId": ep, "taskId": task, "personId": alice, "teamId": nil, "points": 6})
+
+	// Make the password override visible without leaking it.
+	if status, data, _ := e.request("POST", "/api/admin/password", map[string]string{
+		"newPassword": "super-secret-pass",
+	}); status != http.StatusOK {
+		t.Fatalf("set password = %d (%s)", status, data)
+	}
+
+	status, data, _ := e.request("GET", "/api/admin/export", nil)
+	if status != http.StatusOK {
+		t.Fatalf("export = %d (%s)", status, data)
+	}
+	raw := string(data)
+	for _, leak := range []string{"super-secret-pass", "password_override", "photoData", "photo_data", "photoUrl"} {
+		if strings.Contains(raw, leak) {
+			t.Errorf("export contains forbidden %q", leak)
+		}
+	}
+	exported := decodeBody[store.Export](t, data)
+	if exported.App != "taskmaster" || exported.Version == "" || exported.ExportedAt.IsZero() {
+		t.Errorf("export metadata = %+v", exported)
+	}
+	if len(exported.People) != 1 || exported.People[0].Name != "Alice" || exported.People[0].Email != "" {
+		t.Errorf("export people = %+v", exported.People)
+	}
+	if !exported.Settings.AdminPasswordOverridden || exported.Settings.Ranking.TieBreak != "wins" {
+		t.Errorf("export settings = %+v", exported.Settings)
+	}
+
+	// confirm is mandatory.
+	status, data, _ = e.request("POST", "/api/admin/import", map[string]any{
+		"mode": "replace", "data": exported,
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("import without confirm = %d, want 400 (%s)", status, data)
+	}
+	if got := decodeBody[map[string]string](t, data); got["error"] != "import requires confirm:true" {
+		t.Errorf("error = %q, want import requires confirm:true", got["error"])
+	}
+
+	// Invalid referential integrity is rejected and leaves the DB untouched.
+	bad := store.Export{
+		People:   []store.ExportPerson{{ID: 1, Name: "Zoe"}},
+		Episodes: []store.ExportEpisode{{ID: 1, Number: 1, Name: "New"}},
+		Scores: []store.Score{{
+			ID: 1, EpisodeID: 1, PersonID: ptrInt64(999), Points: 1,
+		}},
+	}
+	status, data, _ = e.request("POST", "/api/admin/import", map[string]any{
+		"confirm": true, "mode": "replace", "data": bad,
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("invalid import = %d, want 400 (%s)", status, data)
+	}
+	before := e.state()
+	if len(before.People) != 1 || before.People[0].Name != "Alice" {
+		t.Errorf("invalid import changed people: %+v", before.People)
+	}
+
+	// Happy import.
+	replacement := store.Export{
+		People:   []store.ExportPerson{{ID: 10, Name: "Zoe", Email: "zoe@example.test"}},
+		Episodes: []store.ExportEpisode{{ID: 20, Number: 1, Name: "Imported"}},
+		Scores:   []store.Score{},
+	}
+	status, data, _ = e.request("POST", "/api/admin/import", map[string]any{
+		"confirm": true, "mode": "replace", "data": replacement,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("import = %d (%s)", status, data)
+	}
+	counts := decodeBody[struct {
+		OK       bool               `json:"ok"`
+		Imported store.ImportCounts `json:"imported"`
+	}](t, data)
+	if !counts.OK || counts.Imported.People != 1 || counts.Imported.Episodes != 1 {
+		t.Errorf("import response = %+v", counts)
+	}
+	st := e.state()
+	if len(st.People) != 1 || st.People[0].Name != "Zoe" {
+		t.Errorf("state after import = %+v", st.People)
+	}
+
+	// The import is undoable.
+	status, data, _ = e.request("POST", "/api/admin/undo", nil)
+	if status != http.StatusOK {
+		t.Fatalf("undo import = %d (%s)", status, data)
+	}
+	st = e.state()
+	if len(st.People) != 1 || st.People[0].Name != "Alice" || len(st.Scores) != 1 || st.Scores[0].Points != 6 {
+		t.Errorf("state after import undo = %+v / %+v", st.People, st.Scores)
+	}
+}
+
+func ptrInt64(v int64) *int64 { return &v }
+
+// ---------- admin: ranking ----------
+
+func TestRankingAPI(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+
+	status, data := e.requestAs("GET", "/api/admin/ranking", nil, e.auth)
+	if status != http.StatusOK {
+		t.Fatalf("get ranking = %d (%s)", status, data)
+	}
+	if got := decodeBody[store.RankingSettings](t, data); got.TieBreak != "wins" {
+		t.Errorf("default tieBreak = %q, want wins", got.TieBreak)
+	}
+
+	alice := e.createPerson("Alice")
+	bob := e.createPerson("Bob")
+	ep1 := e.createEpisode(1, "One")
+	ep2 := e.createEpisode(2, "Two")
+	ep3 := e.createEpisode(3, "Three")
+	e.addScores(
+		personEntry(ep1, alice, 10),
+		personEntry(ep2, bob, 3),
+		personEntry(ep3, bob, 7),
+	)
+
+	st := e.state()
+	if st.Leaderboard.Individuals[0].Name != "Bob" {
+		t.Errorf("wins order first = %q, want Bob", st.Leaderboard.Individuals[0].Name)
+	}
+
+	status, data, _ = e.request("PUT", "/api/admin/ranking", map[string]string{"tieBreak": "name"})
+	if status != http.StatusOK {
+		t.Fatalf("set ranking = %d (%s)", status, data)
+	}
+	if got := decodeBody[store.RankingSettings](t, data); got.TieBreak != "name" {
+		t.Errorf("updated tieBreak = %q, want name", got.TieBreak)
+	}
+	st = e.state()
+	if st.Leaderboard.Individuals[0].Name != "Alice" {
+		t.Errorf("name order first = %q, want Alice", st.Leaderboard.Individuals[0].Name)
+	}
+
+	status, data, _ = e.request("PUT", "/api/admin/ranking", map[string]string{"tieBreak": "bogus"})
+	if status != http.StatusBadRequest {
+		t.Errorf("invalid tieBreak = %d, want 400 (%s)", status, data)
+	}
+}

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTestStore(t *testing.T) *Store {
@@ -816,5 +818,431 @@ func TestReplaceTaskScoresUnknownTask(t *testing.T) {
 	ctx := context.Background()
 	if _, err := s.ReplaceTaskScores(ctx, 9999, nil); !errors.Is(err, ErrNotFound) {
 		t.Errorf("ReplaceTaskScores unknown = %v, want ErrNotFound", err)
+	}
+}
+
+// ---------- backups ----------
+
+func TestBackupCreateListDownload(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	backups, err := s.ListBackups(ctx)
+	if err != nil {
+		t.Fatalf("list empty: %v", err)
+	}
+	if len(backups) != 0 {
+		t.Fatalf("initial backups = %d, want 0", len(backups))
+	}
+
+	first, err := s.CreateBackup(ctx)
+	if err != nil {
+		t.Fatalf("create backup: %v", err)
+	}
+	if !backupNamePattern.MatchString(first.Name) {
+		t.Errorf("backup name = %q, want taskmaster-<timestamp>Z.db", first.Name)
+	}
+	if first.SizeBytes <= 0 {
+		t.Errorf("backup size = %d, want > 0", first.SizeBytes)
+	}
+	if first.CreatedAt.IsZero() {
+		t.Error("backup createdAt is zero")
+	}
+	if _, err := s.BackupPath(first.Name); err != nil {
+		t.Errorf("valid backup path: %v", err)
+	}
+
+	second, err := s.CreateBackup(ctx)
+	if err != nil {
+		t.Fatalf("create second backup: %v", err)
+	}
+	if second.Name == first.Name {
+		t.Errorf("second backup reused name %q", second.Name)
+	}
+
+	backups, err = s.ListBackups(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(backups) != 2 {
+		t.Fatalf("backups = %d, want 2", len(backups))
+	}
+	// Newest first.
+	if backups[0].Name != second.Name || backups[1].Name != first.Name {
+		t.Errorf("backup order = %q, %q; want newest first", backups[0].Name, backups[1].Name)
+	}
+
+	for _, bad := range []string{"../etc/passwd", "taskmaster.db", "taskmaster-2026.db", "", "foo/taskmaster-20260101T000000Z.db"} {
+		if _, err := s.BackupPath(bad); err == nil {
+			t.Errorf("BackupPath(%q) accepted an invalid name", bad)
+		}
+	}
+	if _, err := s.BackupPath("taskmaster-20000101T000000Z.db"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing valid backup err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestBackupRetentionPruning(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	if err := os.MkdirAll(s.BackupDir(), 0o755); err != nil {
+		t.Fatalf("mkdir backups: %v", err)
+	}
+	old := "taskmaster-20200101T000000Z.db"
+	if err := os.WriteFile(filepath.Join(s.BackupDir(), old), []byte("old"), 0o644); err != nil {
+		t.Fatalf("write old backup: %v", err)
+	}
+	recent, err := s.CreateBackup(ctx)
+	if err != nil {
+		t.Fatalf("create recent backup: %v", err)
+	}
+
+	if err := s.PruneBackups(ctx, 14); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	backups, err := s.ListBackups(ctx)
+	if err != nil {
+		t.Fatalf("list after prune: %v", err)
+	}
+	if len(backups) != 1 || backups[0].Name != recent.Name {
+		t.Errorf("after prune = %+v, want only %s", backups, recent.Name)
+	}
+
+	// A non-positive retention disables pruning.
+	if err := os.WriteFile(filepath.Join(s.BackupDir(), old), []byte("old"), 0o644); err != nil {
+		t.Fatalf("write old backup again: %v", err)
+	}
+	if err := s.PruneBackups(ctx, 0); err != nil {
+		t.Fatalf("prune disabled: %v", err)
+	}
+	backups, _ = s.ListBackups(ctx)
+	if len(backups) != 2 {
+		t.Errorf("prune with retention 0 removed files: got %d, want 2", len(backups))
+	}
+}
+
+func TestBackupIfDue(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	created, err := s.BackupIfDue(ctx, time.Hour, 14)
+	if err != nil || !created {
+		t.Fatalf("first BackupIfDue = %v, %v; want created", created, err)
+	}
+	created, err = s.BackupIfDue(ctx, time.Hour, 14)
+	if err != nil || created {
+		t.Fatalf("second BackupIfDue = %v, %v; want skipped (fresh backup)", created, err)
+	}
+}
+
+// ---------- undo ----------
+
+func TestUndoTaskScores(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	alice, _ := s.CreatePerson(ctx, "Alice")
+	bob, _ := s.CreatePerson(ctx, "Bob")
+	ep, _ := s.CreateEpisode(ctx, nil, "One", nil)
+	task, err := s.CreateTask(ctx, ep.ID, "Task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID := task.ID
+
+	aliceID, bobID := alice.ID, bob.ID
+	if _, err := s.CreateScores(ctx, []ScoreInput{
+		{EpisodeID: ep.ID, TaskID: &taskID, PersonID: &aliceID, Points: 5},
+	}); err != nil {
+		t.Fatalf("seed scores: %v", err)
+	}
+	if _, err := s.ReplaceTaskScores(ctx, taskID, []ScoreInput{
+		{PersonID: &bobID, Points: 9},
+	}); err != nil {
+		t.Fatalf("replace task: %v", err)
+	}
+
+	result, err := s.Undo(ctx)
+	if err != nil {
+		t.Fatalf("undo task scores: %v", err)
+	}
+	if result.Kind != "task_scores" || result.ScopeID != taskID {
+		t.Errorf("undo result = %+v, want kind task_scores scope %d", result, taskID)
+	}
+	scores, _ := s.ListScores(ctx)
+	if len(scores) != 1 || scores[0].PersonID == nil || *scores[0].PersonID != alice.ID || scores[0].Points != 5 {
+		t.Errorf("scores after undo = %+v, want original Alice 5", scores)
+	}
+
+	if _, err := s.Undo(ctx); !errors.Is(err, ErrNothingToUndo) {
+		t.Errorf("second undo err = %v, want ErrNothingToUndo", err)
+	}
+}
+
+func TestUndoEpisodeScores(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	alice, _ := s.CreatePerson(ctx, "Alice")
+	bob, _ := s.CreatePerson(ctx, "Bob")
+	ep, _ := s.CreateEpisode(ctx, nil, "One", nil)
+	taskA, _ := s.CreateTask(ctx, ep.ID, "A")
+	aID := taskA.ID
+
+	if _, err := s.CreateScores(ctx, []ScoreInput{
+		{EpisodeID: ep.ID, TaskID: &aID, PersonID: &alice.ID, Points: 4},
+		{EpisodeID: ep.ID, PersonID: &bob.ID, Points: 2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReplaceEpisodeScores(ctx, ep.ID, []ScoreInput{
+		{EpisodeID: ep.ID, PersonID: &bob.ID, Points: 7},
+	}); err != nil {
+		t.Fatalf("replace episode: %v", err)
+	}
+
+	if _, err := s.Undo(ctx); err != nil {
+		t.Fatalf("undo episode scores: %v", err)
+	}
+	scores, _ := s.ListScores(ctx)
+	if len(scores) != 2 {
+		t.Fatalf("scores after undo = %d, want 2: %+v", len(scores), scores)
+	}
+	foundAliceTask, foundBobEpisode := false, false
+	for _, sc := range scores {
+		if sc.TaskID != nil && *sc.TaskID == aID && sc.PersonID != nil && *sc.PersonID == alice.ID && sc.Points == 4 {
+			foundAliceTask = true
+		}
+		if sc.TaskID == nil && sc.PersonID != nil && *sc.PersonID == bob.ID && sc.Points == 2 {
+			foundBobEpisode = true
+		}
+	}
+	if !foundAliceTask || !foundBobEpisode {
+		t.Errorf("restored scores = %+v", scores)
+	}
+}
+
+func TestUndoImport(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	// Seed and export the original population.
+	alice, err := s.CreatePerson(ctx, "Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep, _ := s.CreateEpisode(ctx, nil, "One", nil)
+	aliceID := alice.ID
+	if _, err := s.CreateScores(ctx, []ScoreInput{
+		{EpisodeID: ep.ID, PersonID: &aliceID, Points: 5},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	original, err := s.Export(ctx, "test")
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+
+	// Replace with a different population.
+	replacement := Export{
+		People:   []ExportPerson{{ID: 1, Name: "Zoe", Email: "zoe@example.test"}},
+		Episodes: []ExportEpisode{{ID: 1, Number: 1, Name: "New"}},
+		Scores:   []Score{},
+	}
+	counts, err := s.Import(ctx, replacement, "replace")
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if counts.People != 1 || counts.Episodes != 1 {
+		t.Errorf("import counts = %+v", counts)
+	}
+	people, _ := s.ListPeople(ctx)
+	if len(people) != 1 || people[0].Name != "Zoe" {
+		t.Fatalf("people after import = %+v, want Zoe", people)
+	}
+
+	// Undo restores the prior population and score.
+	result, err := s.Undo(ctx)
+	if err != nil {
+		t.Fatalf("undo import: %v", err)
+	}
+	if result.Kind != "import" {
+		t.Errorf("undo kind = %q, want import", result.Kind)
+	}
+	state, err := s.State(ctx)
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if len(state.People) != len(original.People) || len(state.Scores) != len(original.Scores) {
+		t.Fatalf("restored people/scores = %d/%d, want %d/%d",
+			len(state.People), len(state.Scores), len(original.People), len(original.Scores))
+	}
+	if len(state.People) != 1 || state.People[0].Name != "Alice" || len(state.Scores) != 1 || state.Scores[0].Points != 5 {
+		t.Errorf("restored state = %+v / %+v", state.People, state.Scores)
+	}
+}
+
+func TestUndoEmptyJournal(t *testing.T) {
+	s := newTestStore(t)
+	if _, err := s.Undo(context.Background()); !errors.Is(err, ErrNothingToUndo) {
+		t.Errorf("undo on empty journal err = %v, want ErrNothingToUndo", err)
+	}
+}
+
+// ---------- ranking ----------
+
+func TestRankingTieBreakStore(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	got, err := s.GetRankingSettings(ctx)
+	if err != nil || got.TieBreak != "wins" {
+		t.Fatalf("default ranking = %+v, %v; want wins", got, err)
+	}
+	if _, err := s.SetRankingTieBreak(ctx, "name"); err != nil {
+		t.Fatalf("set name: %v", err)
+	}
+	if got, _ := s.GetRankingSettings(ctx); got.TieBreak != "name" {
+		t.Errorf("ranking after set = %q, want name", got.TieBreak)
+	}
+	if _, err := s.SetRankingTieBreak(ctx, "bogus"); err == nil {
+		t.Error("invalid tieBreak accepted")
+	}
+}
+
+func TestRankingTieBreakOrdering(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	alice, _ := s.CreatePerson(ctx, "Alice")
+	bob, _ := s.CreatePerson(ctx, "Bob")
+	ep1, _ := s.CreateEpisode(ctx, nil, "One", nil)
+	ep2, _ := s.CreateEpisode(ctx, nil, "Two", nil)
+	ep3, _ := s.CreateEpisode(ctx, nil, "Three", nil)
+
+	// Equal points (10 each); Bob has more firsts (2 vs 1).
+	aliceID, bobID := alice.ID, bob.ID
+	if _, err := s.CreateScores(ctx, []ScoreInput{
+		{EpisodeID: ep1.ID, PersonID: &aliceID, Points: 10},
+		{EpisodeID: ep2.ID, PersonID: &bobID, Points: 3},
+		{EpisodeID: ep3.ID, PersonID: &bobID, Points: 7},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := s.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Leaderboard.Individuals[0].Name != "Bob" {
+		t.Errorf("wins mode first = %q, want Bob (more firsts)", st.Leaderboard.Individuals[0].Name)
+	}
+
+	if _, err := s.SetRankingTieBreak(ctx, "name"); err != nil {
+		t.Fatal(err)
+	}
+	st, err = s.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Leaderboard.Individuals[0].Name != "Alice" {
+		t.Errorf("name mode first = %q, want Alice", st.Leaderboard.Individuals[0].Name)
+	}
+}
+
+func TestRankingTieBreakTeams(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	alice, _ := s.CreatePerson(ctx, "Alice")
+	bob, _ := s.CreatePerson(ctx, "Bob")
+	aTeam, err := s.CreateTeam(ctx, "A Team", []int64{alice.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zTeam, err := s.CreateTeam(ctx, "Z Team", []int64{bob.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep1, _ := s.CreateEpisode(ctx, nil, "One", nil)
+	ep2, _ := s.CreateEpisode(ctx, nil, "Two", nil)
+	ep3, _ := s.CreateEpisode(ctx, nil, "Three", nil)
+
+	// Equal totals (10 each) via direct team scores; Z Team has more firsts.
+	aid, zid := aTeam.ID, zTeam.ID
+	if _, err := s.CreateScores(ctx, []ScoreInput{
+		{EpisodeID: ep1.ID, TeamID: &aid, Points: 10},
+		{EpisodeID: ep2.ID, TeamID: &zid, Points: 3},
+		{EpisodeID: ep3.ID, TeamID: &zid, Points: 7},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	st, _ := s.State(ctx)
+	if st.Leaderboard.Teams[0].Name != "Z Team" {
+		t.Errorf("wins mode team first = %q, want Z Team (more firsts)", st.Leaderboard.Teams[0].Name)
+	}
+	if _, err := s.SetRankingTieBreak(ctx, "name"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = s.State(ctx)
+	if st.Leaderboard.Teams[0].Name != "A Team" {
+		t.Errorf("name mode team first = %q, want A Team", st.Leaderboard.Teams[0].Name)
+	}
+}
+
+func TestRankingFirstsStreakAndScored(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	alice, _ := s.CreatePerson(ctx, "Alice")
+	bob, _ := s.CreatePerson(ctx, "Bob")
+	ep1, _ := s.CreateEpisode(ctx, nil, "One", nil)
+	ep2, _ := s.CreateEpisode(ctx, nil, "Two", nil)
+	ep3, _ := s.CreateEpisode(ctx, nil, "Three", nil)
+	ep4, _ := s.CreateEpisode(ctx, nil, "Four", nil)
+
+	aliceID, bobID := alice.ID, bob.ID
+	if _, err := s.CreateScores(ctx, []ScoreInput{
+		{EpisodeID: ep1.ID, PersonID: &aliceID, Points: 5}, // tie -> both firsts
+		{EpisodeID: ep1.ID, PersonID: &bobID, Points: 5},
+		{EpisodeID: ep2.ID, PersonID: &aliceID, Points: 3},
+		{EpisodeID: ep3.ID, PersonID: &bobID, Points: 2},
+		{EpisodeID: ep4.ID, PersonID: &aliceID, Points: 4}, // break: Bob 0 on newest
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := s.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	find := func(id int64) LeaderboardPerson {
+		for _, p := range st.Leaderboard.Individuals {
+			if p.PersonID == id {
+				return p
+			}
+		}
+		t.Fatalf("person %d missing", id)
+		return LeaderboardPerson{}
+	}
+	aliceRank := find(alice.ID)
+	bobRank := find(bob.ID)
+	if aliceRank.Firsts != 3 {
+		t.Errorf("Alice firsts = %d, want 3 (ep1 tie, ep2, ep4)", aliceRank.Firsts)
+	}
+	if bobRank.Firsts != 2 {
+		t.Errorf("Bob firsts = %d, want 2 (ep1 tie, ep3)", bobRank.Firsts)
+	}
+	if aliceRank.EpisodesScored != 3 || bobRank.EpisodesScored != 2 {
+		t.Errorf("episodesScored = %d/%d, want 3/2", aliceRank.EpisodesScored, bobRank.EpisodesScored)
+	}
+	// Newest scored episode is ep4: Alice 4>0, ep3 0 breaks -> 1. Bob 0 -> 0.
+	if aliceRank.CurrentStreak != 1 {
+		t.Errorf("Alice currentStreak = %d, want 1", aliceRank.CurrentStreak)
+	}
+	if bobRank.CurrentStreak != 0 {
+		t.Errorf("Bob currentStreak = %d, want 0", bobRank.CurrentStreak)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -44,6 +45,33 @@ func defaultDBPath() string {
 		return v
 	}
 	return "./taskmaster.db"
+}
+
+// backupInterval reads TM_BACKUP_INTERVAL_HOURS (default 24). A value of 0
+// disables the scheduler; malformed values fall back to the default.
+func backupInterval() time.Duration {
+	raw := os.Getenv("TM_BACKUP_INTERVAL_HOURS")
+	if raw == "" {
+		raw = "24"
+	}
+	hours, err := strconv.Atoi(raw)
+	if err != nil || hours < 0 {
+		hours = 24
+	}
+	return time.Duration(hours) * time.Hour
+}
+
+// backupRetentionDays reads TM_BACKUP_RETENTION_DAYS (default 14).
+func backupRetentionDays() int {
+	raw := os.Getenv("TM_BACKUP_RETENTION_DAYS")
+	if raw == "" {
+		raw = "14"
+	}
+	days, err := strconv.Atoi(raw)
+	if err != nil || days < 0 {
+		days = 14
+	}
+	return days
 }
 
 func main() {
@@ -84,6 +112,10 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if interval := backupInterval(); interval > 0 {
+		go st.RunBackupScheduler(ctx, interval, backupRetentionDays())
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
