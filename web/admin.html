@@ -8,6 +8,9 @@
   <meta name="theme-color" content="#0b0b0b">
   <meta name="robots" content="noindex">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%230b0b0b'/%3E%3Crect x='7' y='7' width='50' height='50' rx='4' fill='none' stroke='%23c8102e' stroke-width='2'/%3E%3Ctext x='32' y='41' font-family='monospace' font-size='22' font-weight='bold' fill='%23ff5b66' text-anchor='middle'%3ETM%3C/text%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..900;1,9..144,400..900&family=Instrument+Sans:ital,wght@0,400..700;1,400..700&family=JetBrains+Mono:wght@400..700&display=swap">
   <link rel="stylesheet" href="/assets/style.css">
   <script src="/assets/admin.js" defer></script>
 </head>
@@ -62,6 +65,25 @@
           </div>
           <p class="form-error" id="login-error" role="alert" hidden></p>
           <button class="btn btn--block" type="submit" id="login-btn">Sign in</button>
+        </form>
+
+        <p class="login-reset-toggle">
+          <button type="button" class="link-btn" id="reset-toggle" aria-expanded="false" aria-controls="reset-form">Reset password</button>
+        </p>
+
+        <form id="reset-form" class="login-form login-form--reset" novalidate hidden>
+          <p class="hint">Use the server recovery password (<code>TM_ADMIN_PASSWORD</code>) to unlock the console. Leave the new password blank to restore the environment default.</p>
+          <div class="field">
+            <label for="recovery-password">Recovery password</label>
+            <input id="recovery-password" name="recoveryPassword" type="password" autocomplete="off" required>
+          </div>
+          <div class="field">
+            <label for="reset-new-password">New password <span class="muted">(optional)</span></label>
+            <input id="reset-new-password" name="newPassword" type="password" autocomplete="new-password" placeholder="Leave blank for the default">
+          </div>
+          <p class="form-error" id="reset-error" role="alert" hidden></p>
+          <button class="btn btn--block" type="submit" id="reset-submit">Reset &amp; sign in</button>
+          <button type="button" class="btn btn--ghost btn--block btn--sm" id="reset-cancel">Back to sign in</button>
         </form>
 
         <p class="login-foot"><a href="/">← Back to the points table</a></p>
@@ -227,9 +249,15 @@
           </div>
 
           <form id="person-form" class="inline-form" novalidate>
-            <div class="field">
-              <label for="person-name">New contestant</label>
-              <input id="person-name" name="name" type="text" maxlength="100" required placeholder="Contestant name">
+            <div class="form-grid">
+              <div class="field">
+                <label for="person-name">New contestant</label>
+                <input id="person-name" name="name" type="text" maxlength="100" required placeholder="Contestant name">
+              </div>
+              <div class="field">
+                <label for="person-email">Email <span class="muted">(optional)</span></label>
+                <input id="person-email" name="email" type="email" maxlength="254" placeholder="alex@taskmaster.tv">
+              </div>
             </div>
             <p class="form-error" id="people-error" role="alert" hidden></p>
             <div class="form-actions">
@@ -282,6 +310,74 @@
 
           <p class="form-error" id="ledger-error" role="alert" hidden></p>
           <div class="list-scroll" id="ledger-list" role="region" aria-label="Existing scores" tabindex="0"></div>
+        </section>
+
+        <!-- 06 — security & analytics -->
+        <section class="panel panel--form panel--wide" aria-labelledby="security-title">
+          <div class="panel-head">
+            <span class="panel-index" aria-hidden="true">06</span>
+            <div>
+              <h2 id="security-title">Security &amp; analytics</h2>
+              <p>Change the control-room password and choose whether Umami counts the visitors.</p>
+            </div>
+          </div>
+
+          <div class="settings-grid">
+            <div class="setting-block">
+              <h3>Admin password</h3>
+              <p class="setting-lede">A custom password replaces the environment default until you reset it.</p>
+              <form id="password-form" class="inline-form" novalidate>
+                <div class="field">
+                  <label for="current-password">Current password</label>
+                  <input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required>
+                </div>
+                <div class="form-grid">
+                  <div class="field">
+                    <label for="new-password">New password</label>
+                    <input id="new-password" name="newPassword" type="password" autocomplete="new-password" minlength="4" required>
+                  </div>
+                  <div class="field">
+                    <label for="confirm-password">Confirm new password</label>
+                    <input id="confirm-password" name="confirmPassword" type="password" autocomplete="new-password" minlength="4" required>
+                  </div>
+                </div>
+                <p class="form-error" id="password-error" role="alert" hidden></p>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn--sm" id="password-submit">Change password</button>
+                  <button type="button" class="btn btn--danger btn--sm" id="password-reset-default">Reset to default env password</button>
+                </div>
+                <p class="hint" id="password-status">Using the TM_ADMIN_PASSWORD environment default.</p>
+              </form>
+            </div>
+
+            <div class="setting-block">
+              <h3>Umami analytics</h3>
+              <p class="setting-lede">Optional, privacy-friendly page counts. Changes apply on the next page load.</p>
+              <form id="umami-form" class="inline-form" novalidate>
+                <label class="check check--block">
+                  <input type="checkbox" id="umami-enabled">
+                  <span>Enable Umami tracking</span>
+                </label>
+                <div class="field">
+                  <label for="umami-url">Tracker URL</label>
+                  <input id="umami-url" name="trackerUrl" type="url" maxlength="300" placeholder="https://umami.vandijke.xyz" autocomplete="off">
+                </div>
+                <div class="field">
+                  <label for="umami-website">Website ID</label>
+                  <input id="umami-website" name="websiteId" type="text" maxlength="120" placeholder="726a394e-0afb-4856-b6a1-af5ccb0532a9" autocomplete="off">
+                </div>
+                <label class="check check--block">
+                  <input type="checkbox" id="umami-admin">
+                  <span>Track admin console pages</span>
+                </label>
+                <p class="form-error" id="umami-error" role="alert" hidden></p>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn--sm" id="umami-submit">Save analytics settings</button>
+                </div>
+                <p class="hint" id="umami-status">Loading analytics settings…</p>
+              </form>
+            </div>
+          </div>
         </section>
       </div>
     </div>

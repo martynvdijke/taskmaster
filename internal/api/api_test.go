@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ type env struct {
 	srv    *httptest.Server
 	client *http.Client
 	auth   *http.Cookie
+	st     *store.Store
 }
 
 func newEnv(t *testing.T) *env {
@@ -32,13 +34,13 @@ func newEnv(t *testing.T) *env {
 	t.Cleanup(func() { st.Close() })
 
 	web := fstest.MapFS{
-		"index.html":    &fstest.MapFile{Data: []byte("<html>index</html>")},
-		"admin.html":    &fstest.MapFile{Data: []byte("<html>admin</html>")},
+		"index.html":    &fstest.MapFile{Data: []byte("<html><head></head><body>index</body></html>")},
+		"admin.html":    &fstest.MapFile{Data: []byte("<html><head></head><body>admin</body></html>")},
 		"assets/app.js": &fstest.MapFile{Data: []byte("console.log('hi')")},
 	}
 	srv := httptest.NewServer(New(st, "correct-horse", web).Handler())
 	t.Cleanup(srv.Close)
-	return &env{t: t, srv: srv, client: srv.Client()}
+	return &env{t: t, srv: srv, client: srv.Client(), st: st}
 }
 
 func (e *env) request(method, path string, body any) (int, []byte, []*http.Cookie) {
@@ -229,6 +231,19 @@ func TestLeaderboardTeamDuplication(t *testing.T) {
 	}
 	if got := st.Leaderboard.Teams[0]; got.TeamID != reds || got.Points != 3 {
 		t.Errorf("team leaderboard = %+v, want id %d points 3", got, reds)
+	}
+	team := st.Leaderboard.Teams[0]
+	if team.MemberPoints != 13 {
+		t.Errorf("team memberPoints = %d, want 13 (Alice 10 + Bob 3)", team.MemberPoints)
+	}
+	if team.TotalPoints != 16 {
+		t.Errorf("team totalPoints = %d, want 16 (3 direct + 13 member)", team.TotalPoints)
+	}
+	if team.Rank != 1 {
+		t.Errorf("team rank = %d, want 1", team.Rank)
+	}
+	if len(team.MemberIDs) != 2 || team.MemberIDs[0] != alice || team.MemberIDs[1] != bob {
+		t.Errorf("team memberIds = %v, want [%d %d]", team.MemberIDs, alice, bob)
 	}
 }
 
@@ -1132,5 +1147,479 @@ func TestAPIVersion(t *testing.T) {
 	got := decodeBody[map[string]string](t, body)
 	if got["version"] != Version {
 		t.Errorf("version = %q, want %q", got["version"], Version)
+	}
+}
+
+func (e *env) createPersonWithEmail(name, email string) store.Person {
+	e.t.Helper()
+	status, data, _ := e.request("POST", "/api/admin/people", map[string]string{"name": name, "email": email})
+	if status != http.StatusCreated {
+		e.t.Fatalf("create person %q <%s>: status %d body %s", name, email, status, data)
+	}
+	return decodeBody[store.Person](e.t, data)
+}
+
+func TestPersonEmailAPI(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+
+	alice := e.createPersonWithEmail("Alice", " alice@example.com ")
+	if alice.Email != "alice@example.com" {
+		t.Errorf("created email = %q, want trimmed", alice.Email)
+	}
+	if got := personInState(t, e.state(), alice.ID).Email; got != "alice@example.com" {
+		t.Errorf("state email = %q", got)
+	}
+	status, data, _ := e.request("GET", "/api/admin/people", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list people = %d (%s)", status, data)
+	}
+	var people []store.Person
+	if err := json.Unmarshal(data, &people); err != nil {
+		t.Fatalf("decode people list: %v (%s)", err, data)
+	}
+	found := false
+	for _, p := range people {
+		if p.ID == alice.ID {
+			found = true
+			if p.Email != "alice@example.com" {
+				t.Errorf("list email = %q, want alice@example.com", p.Email)
+			}
+		}
+	}
+	if !found {
+		t.Error("created person missing from GET /api/admin/people")
+	}
+
+	status, data, _ = e.request("PATCH", fmt.Sprintf("/api/admin/people/%d", alice.ID),
+		map[string]string{"name": "Alicia", "email": "a@b.co"})
+	if status != http.StatusOK {
+		t.Fatalf("patch email = %d (%s)", status, data)
+	}
+	patched := decodeBody[store.Person](t, data)
+	if patched.Name != "Alicia" || patched.Email != "a@b.co" {
+		t.Errorf("patched = %+v", patched)
+	}
+
+	// Empty email is allowed and clears the address.
+	status, data, _ = e.request("PATCH", fmt.Sprintf("/api/admin/people/%d", alice.ID),
+		map[string]string{"name": "Alicia", "email": ""})
+	if status != http.StatusOK || decodeBody[store.Person](t, data).Email != "" {
+		t.Errorf("clear email = %d (%s)", status, data)
+	}
+
+	// Invalid email is rejected.
+	status, data, _ = e.request("POST", "/api/admin/people",
+		map[string]string{"name": "Bob", "email": "not-an-email"})
+	if status != http.StatusBadRequest {
+		t.Errorf("invalid email create = %d, want 400 (%s)", status, data)
+	}
+	if got := decodeBody[map[string]string](t, data); got["error"] == "" {
+		t.Error("invalid email error message is empty")
+	}
+
+	// Over 254 runes is rejected.
+	longEmail := strings.Repeat("x", 250) + "@example.com"
+	status, data, _ = e.request("POST", "/api/admin/people",
+		map[string]string{"name": "Long Email", "email": longEmail})
+	if status != http.StatusBadRequest {
+		t.Errorf("long email create = %d, want 400 (%s)", status, data)
+	}
+
+	// Unauthenticated listing is rejected.
+	status, _ = e.requestAs("GET", "/api/admin/people", nil, nil)
+	if status != http.StatusUnauthorized {
+		t.Errorf("unauthenticated list people = %d, want 401", status)
+	}
+}
+
+func TestAdminPasswordChangeLoginReset(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+
+	// Wrong current password is rejected.
+	status, data, _ := e.request("POST", "/api/admin/password",
+		map[string]string{"currentPassword": "wrong", "newPassword": "brand-new"})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("wrong current password = %d, want 401 (%s)", status, data)
+	}
+
+	// Too-short new password is rejected.
+	status, data, _ = e.request("POST", "/api/admin/password",
+		map[string]string{"currentPassword": "correct-horse", "newPassword": "abc"})
+	if status != http.StatusBadRequest {
+		t.Fatalf("short new password = %d, want 400 (%s)", status, data)
+	}
+
+	status, data, _ = e.request("POST", "/api/admin/password",
+		map[string]string{"currentPassword": "correct-horse", "newPassword": "brand-new"})
+	if status != http.StatusOK {
+		t.Fatalf("change password = %d (%s)", status, data)
+	}
+	if got := decodeBody[map[string]bool](t, data); !got["ok"] || !got["hasOverride"] {
+		t.Errorf("change response = %+v", got)
+	}
+	if pw, err := e.st.GetAdminPasswordOverride(context.Background()); err != nil || pw != "brand-new" {
+		t.Errorf("stored override = %q, %v; want brand-new", pw, err)
+	}
+
+	// The session summary reports the override.
+	status, data = e.requestAs("GET", "/api/admin/session", nil, e.auth)
+	if got := decodeBody[map[string]bool](t, data); status != http.StatusOK || !got["hasPasswordOverride"] {
+		t.Errorf("session after change = %d %+v", status, got)
+	}
+
+	// The environment password no longer logs in; the new one does.
+	status, _, _ = e.request("POST", "/api/admin/login", map[string]string{"password": "correct-horse"})
+	if status != http.StatusUnauthorized {
+		t.Errorf("login with old password = %d, want 401", status)
+	}
+	status, data, cookies := e.request("POST", "/api/admin/login", map[string]string{"password": "brand-new"})
+	if status != http.StatusNoContent {
+		t.Fatalf("login with new password = %d (%s)", status, data)
+	}
+	found := false
+	for _, c := range cookies {
+		if c.Name == cookieName {
+			e.auth = c
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("login with new password did not set a session cookie")
+	}
+
+	// Reset via an authenticated session restores the environment password.
+	status, data, _ = e.request("POST", "/api/admin/password/reset", map[string]any{})
+	if status != http.StatusOK {
+		t.Fatalf("reset via session = %d (%s)", status, data)
+	}
+	if got := decodeBody[map[string]bool](t, data); !got["ok"] || !got["resetToDefault"] {
+		t.Errorf("reset response = %+v", got)
+	}
+	status, _, _ = e.request("POST", "/api/admin/login", map[string]string{"password": "correct-horse"})
+	if status != http.StatusNoContent {
+		t.Errorf("login after reset = %d, want 204", status)
+	}
+}
+
+func TestAdminPasswordResetRecovery(t *testing.T) {
+	e := newEnv(t)
+
+	// Unauthenticated without a recovery password is rejected.
+	status, data, _ := e.request("POST", "/api/admin/password/reset", map[string]any{})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("reset without credentials = %d, want 401 (%s)", status, data)
+	}
+	if got := decodeBody[map[string]string](t, data); got["error"] != "invalid recovery password" {
+		t.Errorf("error = %q, want invalid recovery password", got["error"])
+	}
+
+	// Wrong recovery password is rejected.
+	status, _, _ = e.request("POST", "/api/admin/password/reset",
+		map[string]string{"recoveryPassword": "nope", "newPassword": "recovered"})
+	if status != http.StatusUnauthorized {
+		t.Errorf("wrong recovery = %d, want 401", status)
+	}
+
+	// Correct recovery password sets a new password and logs the caller in.
+	status, data, cookies := e.request("POST", "/api/admin/password/reset",
+		map[string]string{"recoveryPassword": "correct-horse", "newPassword": "recovered"})
+	if status != http.StatusOK {
+		t.Fatalf("recovery reset = %d (%s)", status, data)
+	}
+	if got := decodeBody[map[string]bool](t, data); !got["ok"] || got["resetToDefault"] {
+		t.Errorf("recovery response = %+v", got)
+	}
+	var session *http.Cookie
+	for _, c := range cookies {
+		if c.Name == cookieName {
+			session = c
+		}
+	}
+	if session == nil {
+		t.Fatal("recovery reset did not issue a session cookie")
+	}
+	if status, _ := e.requestAs("GET", "/api/admin/session", nil, session); status != http.StatusOK {
+		t.Errorf("session after recovery = %d", status)
+	}
+	status, _, _ = e.request("POST", "/api/admin/login", map[string]string{"password": "recovered"})
+	if status != http.StatusNoContent {
+		t.Errorf("login with recovered password = %d, want 204", status)
+	}
+
+	// Recovery reset with an empty new password clears the override.
+	status, data, _ = e.request("POST", "/api/admin/password/reset",
+		map[string]string{"recoveryPassword": "correct-horse"})
+	if status != http.StatusOK {
+		t.Fatalf("clear reset = %d (%s)", status, data)
+	}
+	if got := decodeBody[map[string]bool](t, data); !got["resetToDefault"] {
+		t.Errorf("clear response = %+v", got)
+	}
+	status, _, _ = e.request("POST", "/api/admin/login", map[string]string{"password": "correct-horse"})
+	if status != http.StatusNoContent {
+		t.Errorf("login after clear = %d, want 204", status)
+	}
+}
+
+func TestUmamiSettingsAndInjection(t *testing.T) {
+	e := newEnv(t)
+
+	// The tracker defaults are served even before configuring anything.
+	status, data := e.requestAs("GET", "/api/admin/umami", nil, nil)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated umami = %d, want 401", status)
+	}
+
+	e.login()
+	status, data, _ = e.request("GET", "/api/admin/umami", nil)
+	if status != http.StatusOK {
+		t.Fatalf("get umami = %d (%s)", status, data)
+	}
+	defaults := decodeBody[store.UmamiSettings](t, data)
+	if !defaults.Enabled || defaults.TrackerURL != "https://umami.vandijke.xyz" ||
+		defaults.WebsiteID != "726a394e-0afb-4856-b6a1-af5ccb0532a9" || defaults.EnableAdminTracking {
+		t.Errorf("defaults = %+v", defaults)
+	}
+
+	// Public page gets the tracker; admin page does not by default.
+	status, _, body := e.getWithHeaders("/", "")
+	if status != http.StatusOK {
+		t.Fatalf("GET / = %d", status)
+	}
+	wantScript := `<script defer src="https://umami.vandijke.xyz/script.js" data-website-id="726a394e-0afb-4856-b6a1-af5ccb0532a9"></script>`
+	if !strings.Contains(string(body), wantScript) {
+		t.Errorf("index page missing default tracker script: %s", body)
+	}
+	if !strings.Contains(string(body), "</head>") || strings.Index(string(body), "data-website-id=") > strings.Index(string(body), "</head>") {
+		t.Errorf("tracker not injected before </head>: %s", body)
+	}
+	_, _, adminBody := e.getWithHeaders("/admin", "")
+	if strings.Contains(string(adminBody), "data-website-id=") {
+		t.Errorf("admin page tracked without opt-in: %s", adminBody)
+	}
+
+	// Update trims the URL and enables admin tracking.
+	status, data, _ = e.request("PUT", "/api/admin/umami", map[string]any{
+		"enabled":             true,
+		"trackerUrl":          "  https://analytics.example/  ",
+		"websiteId":           " site-1 ",
+		"enableAdminTracking": true,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("put umami = %d (%s)", status, data)
+	}
+	updated := decodeBody[store.UmamiSettings](t, data)
+	if updated.TrackerURL != "https://analytics.example" || updated.WebsiteID != "site-1" || !updated.EnableAdminTracking {
+		t.Errorf("updated = %+v", updated)
+	}
+	// The update is persisted and readable again.
+	status, data, _ = e.request("GET", "/api/admin/umami", nil)
+	if status != http.StatusOK {
+		t.Fatalf("re-get umami = %d (%s)", status, data)
+	}
+	if got := decodeBody[store.UmamiSettings](t, data); got != updated {
+		t.Errorf("persisted settings = %+v, want %+v", got, updated)
+	}
+
+	_, _, body = e.getWithHeaders("/", "")
+	if !strings.Contains(string(body), `src="https://analytics.example/script.js"`) ||
+		!strings.Contains(string(body), `data-website-id="site-1"`) {
+		t.Errorf("index tracker not updated: %s", body)
+	}
+	_, _, adminBody = e.getWithHeaders("/admin", "")
+	if !strings.Contains(string(adminBody), `data-website-id="site-1"`) {
+		t.Errorf("admin tracker missing after opt-in: %s", adminBody)
+	}
+
+	// Disabling removes the tracker everywhere.
+	status, data, _ = e.request("PUT", "/api/admin/umami", map[string]any{
+		"enabled":             false,
+		"trackerUrl":          "https://analytics.example",
+		"websiteId":           "site-1",
+		"enableAdminTracking": true,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("disable umami = %d (%s)", status, data)
+	}
+	_, _, body = e.getWithHeaders("/", "")
+	if strings.Contains(string(body), "data-website-id=") {
+		t.Errorf("disabled tracker still injected: %s", body)
+	}
+}
+
+func TestReplaceScoresScopedToTask(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+
+	alice := e.createPerson("Alice")
+	bob := e.createPerson("Bob")
+	ep := e.createEpisode(1, "One")
+	taskA := e.createTask(ep, "Task A")
+	taskB := e.createTask(ep, "Task B")
+
+	e.addScores(
+		map[string]any{"episodeId": ep, "taskId": taskA, "personId": alice, "teamId": nil, "points": 5},
+		map[string]any{"episodeId": ep, "taskId": taskB, "personId": bob, "teamId": nil, "points": 3},
+		personEntry(ep, alice, 1),
+	)
+
+	// Replace only task A via the episode-scoped endpoint.
+	status, data, _ := e.request("PUT", fmt.Sprintf("/api/admin/episodes/%d/scores", ep), map[string]any{
+		"entries": []map[string]any{
+			{"taskId": taskA, "personId": bob, "points": 7},
+		},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("replace episode task A = %d (%s)", status, data)
+	}
+	if got := decodeBody[map[string]int](t, data); got["created"] != 1 {
+		t.Errorf("created = %d, want 1", got["created"])
+	}
+
+	scores := e.state().Scores
+	if len(scores) != 3 {
+		t.Fatalf("scores after task A replace = %d, want 3: %+v", len(scores), scores)
+	}
+	find := func(taskID *int64, personID int64) (int64, bool) {
+		for _, sc := range scores {
+			if sc.PersonID != nil && *sc.PersonID == personID {
+				if taskID == nil && sc.TaskID == nil {
+					return sc.Points, true
+				}
+				if taskID != nil && sc.TaskID != nil && *sc.TaskID == *taskID {
+					return sc.Points, true
+				}
+			}
+		}
+		return 0, false
+	}
+	if pts, ok := find(&taskA, bob); !ok || pts != 7 {
+		t.Errorf("task A Bob = %d/%v, want 7", pts, ok)
+	}
+	if pts, ok := find(&taskB, bob); !ok || pts != 3 {
+		t.Errorf("task B Bob = %d/%v, want 3 (must be preserved)", pts, ok)
+	}
+	if pts, ok := find(nil, alice); !ok || pts != 1 {
+		t.Errorf("episode-level Alice = %d/%v, want 1", pts, ok)
+	}
+
+	// Replace only task B via the task-scoped endpoint.
+	status, data, _ = e.request("PUT", fmt.Sprintf("/api/admin/tasks/%d/scores", taskB), map[string]any{
+		"entries": []map[string]any{
+			{"personId": alice, "points": 4},
+		},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("replace task B = %d (%s)", status, data)
+	}
+	scores = e.state().Scores
+	if len(scores) != 3 {
+		t.Fatalf("scores after task B replace = %d, want 3", len(scores))
+	}
+	if pts, ok := find(&taskA, bob); !ok || pts != 7 {
+		t.Errorf("task A Bob after B replace = %d/%v, want 7", pts, ok)
+	}
+	if pts, ok := find(&taskB, alice); !ok || pts != 4 {
+		t.Errorf("task B Alice = %d/%v, want 4", pts, ok)
+	}
+	if _, ok := find(&taskB, bob); ok {
+		t.Error("stale task B Bob score survived")
+	}
+	if pts, ok := find(nil, alice); !ok || pts != 1 {
+		t.Errorf("episode-level Alice after B replace = %d/%v, want 1", pts, ok)
+	}
+
+	// Unknown task is rejected with 404.
+	status, data, _ = e.request("PUT", "/api/admin/tasks/9999/scores", map[string]any{"entries": []map[string]any{}})
+	if status != http.StatusNotFound {
+		t.Errorf("unknown task replace = %d, want 404 (%s)", status, data)
+	}
+
+	// Wrong method on a scoped route is 405, not 404.
+	status, data, _ = e.request("GET", fmt.Sprintf("/api/admin/tasks/%d/scores", taskB), nil)
+	if status != http.StatusMethodNotAllowed {
+		t.Errorf("GET task scores = %d, want 405 (%s)", status, data)
+	}
+}
+
+func TestTaskSeriesAndDistributionAPI(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+
+	alice := e.createPerson("Alice")
+	ep := e.createEpisode(1, "One")
+	taskA := e.createTask(ep, "Task A")
+	taskB := e.createTask(ep, "Task B")
+
+	e.addScores(
+		map[string]any{"episodeId": ep, "taskId": taskA, "personId": alice, "teamId": nil, "points": 5},
+		map[string]any{"episodeId": ep, "taskId": taskB, "personId": alice, "teamId": nil, "points": 3},
+	)
+
+	st := e.state()
+	if len(st.TaskEpisodeDistribution) != 1 {
+		t.Fatalf("taskEpisodeDistribution = %d rows, want 1", len(st.TaskEpisodeDistribution))
+	}
+	k := func(id int64) string { return fmt.Sprintf("%d", id) }
+	row := st.TaskEpisodeDistribution[0]
+	if row.Points[k(taskA)] != 5 || row.Points[k(taskB)] != 3 {
+		t.Errorf("task distribution = %+v", row.Points)
+	}
+
+	// Replacing only task A leaves task B's per-task points untouched.
+	status, data, _ := e.request("PUT", fmt.Sprintf("/api/admin/tasks/%d/scores", taskA), map[string]any{
+		"entries": []map[string]any{{"personId": alice, "points": 9}},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("replace task A = %d (%s)", status, data)
+	}
+	st = e.state()
+	row = st.TaskEpisodeDistribution[0]
+	if row.Points[k(taskA)] != 9 || row.Points[k(taskB)] != 3 {
+		t.Errorf("task distribution after replace = %+v, want A=9 B=3", row.Points)
+	}
+	if len(st.TaskSeries) != 1 || st.TaskSeries[0].Points[k(taskA)] != 9 {
+		t.Errorf("task series after replace = %+v", st.TaskSeries)
+	}
+}
+
+func TestTaskSeriesIncludesIndividualAndTeamScoresAPI(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+
+	alice := e.createPerson("Alice")
+	bob := e.createPerson("Bob")
+	reds := e.createTeam("Reds", alice, bob)
+	ep := e.createEpisode(1, "One")
+	taskA := e.createTask(ep, "Task A")
+	taskB := e.createTask(ep, "Task B")
+
+	e.addScores(
+		map[string]any{"episodeId": ep, "taskId": taskA, "personId": alice, "teamId": nil, "points": 5},
+		map[string]any{"episodeId": ep, "taskId": taskA, "personId": nil, "teamId": reds, "points": 4},
+		map[string]any{"episodeId": ep, "taskId": taskB, "personId": bob, "teamId": nil, "points": 3},
+	)
+
+	st := e.state()
+	k := func(id int64) string { return fmt.Sprintf("%d", id) }
+	if len(st.TaskEpisodeDistribution) != 1 || len(st.TaskSeries) != 1 {
+		t.Fatalf("task rows = %d/%d, want 1/1", len(st.TaskEpisodeDistribution), len(st.TaskSeries))
+	}
+	if got := st.TaskEpisodeDistribution[0].Points[k(taskA)]; got != 9 {
+		t.Errorf("task A points = %d, want 9 (individual 5 + team 4)", got)
+	}
+	if got := st.TaskSeries[0].Points[k(taskA)]; got != 9 {
+		t.Errorf("task A series = %d, want 9", got)
+	}
+	if got := st.EpisodeDistribution[0].Points[k(alice)]; got != 9 {
+		t.Errorf("Alice episode points = %d, want 9", got)
+	}
+	if got := st.TeamEpisodeDistribution[0].Points[k(reds)]; got != 12 {
+		t.Errorf("Reds episode points = %d, want 12", got)
+	}
+	if len(st.Leaderboard.Teams) != 1 || st.Leaderboard.Teams[0].TotalPoints != 12 {
+		t.Errorf("team leaderboard = %+v, want total 12", st.Leaderboard.Teams)
 	}
 }

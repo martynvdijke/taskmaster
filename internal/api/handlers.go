@@ -28,14 +28,28 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 
 // ---------- people ----------
 
-func (s *Server) handleCreatePerson(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Name string `json:"name"`
+// personReq is the JSON body for creating or updating a person.
+type personReq struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+// handleListPeople returns every person, including email and photo URL.
+func (s *Server) handleListPeople(w http.ResponseWriter, r *http.Request) {
+	people, err := s.st.ListPeople(r.Context())
+	if err != nil {
+		internalError(w, err)
+		return
 	}
+	writeJSON(w, http.StatusOK, people)
+}
+
+func (s *Server) handleCreatePerson(w http.ResponseWriter, r *http.Request) {
+	var body personReq
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	p, err := s.st.CreatePerson(r.Context(), body.Name)
+	p, err := s.st.CreatePerson(r.Context(), body.Name, body.Email)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -48,13 +62,11 @@ func (s *Server) handleUpdatePerson(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body struct {
-		Name string `json:"name"`
-	}
+	var body personReq
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	p, err := s.st.UpdatePerson(r.Context(), id, body.Name)
+	p, err := s.st.UpdatePerson(r.Context(), id, body.Name, body.Email)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -265,6 +277,57 @@ func (s *Server) handleReplaceEpisodeScores(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	n, err := s.st.ReplaceEpisodeScores(r.Context(), body.EpisodeID, toInputs(entries))
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"created": n})
+}
+
+// handleReplaceEpisodeScoresByID replaces the score scopes present in the
+// payload for the episode named in the path, leaving other task scores intact.
+func (s *Server) handleReplaceEpisodeScoresByID(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Entries []scoreEntry `json:"entries"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	entries := body.Entries
+	for i := range entries {
+		if entries[i].EpisodeID == 0 {
+			entries[i].EpisodeID = id
+		} else if entries[i].EpisodeID != id {
+			writeError(w, http.StatusBadRequest, "entry episodeId does not match episode")
+			return
+		}
+	}
+	n, err := s.st.ReplaceEpisodeScores(r.Context(), id, toInputs(entries))
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"created": n})
+}
+
+// handleReplaceTaskScores replaces every score for the task named in the path,
+// without touching scores for other tasks or episode-level scores.
+func (s *Server) handleReplaceTaskScores(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Entries []scoreEntry `json:"entries"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	n, err := s.st.ReplaceTaskScores(r.Context(), id, toInputs(body.Entries))
 	if err != nil {
 		respondError(w, err)
 		return
@@ -706,4 +769,28 @@ func (s *Server) handleDeleteTeamPhoto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---------- umami analytics ----------
+
+func (s *Server) handleGetUmami(w http.ResponseWriter, r *http.Request) {
+	u, err := s.st.GetUmamiSettings(r.Context())
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, u)
+}
+
+func (s *Server) handleUpdateUmami(w http.ResponseWriter, r *http.Request) {
+	var body store.UmamiSettings
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	u, err := s.st.UpdateUmamiSettings(r.Context(), body)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, u)
 }

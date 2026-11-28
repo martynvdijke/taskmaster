@@ -17,8 +17,16 @@ const A = {
   teamChecked: new Set(),
   peopleSignature: '',
   lastFocusTaskEpisode: null,
-  taskDrafts: new Map()
+  taskDrafts: new Map(),
+  editingPersonId: null,
+  editingTeamId: null,
+  editTeamMembers: new Set(),
+  photoVersion: 0,
+  hasPasswordOverride: false
 };
+
+const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+const MAX_PHOTO_BYTES = 2 << 20;
 
 const $ = (id) => document.getElementById(id);
 
@@ -55,13 +63,44 @@ function formatDate(iso) {
   return DATE_FORMAT.format(date);
 }
 
+function initials(name) {
+  const parts = String(name == null ? '' : name).trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '?';
+  const first = parts[0].charAt(0);
+  const last = parts.length > 1 ? parts[parts.length - 1].charAt(0) : '';
+  return (first + last).toUpperCase();
+}
+
+function adminPhotoSrc(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  const sep = raw.includes('?') ? '&' : '?';
+  return `${raw}${sep}v=${A.photoVersion}`;
+}
+
+function avatarMarkup(name, photoUrl, options = {}) {
+  const team = Boolean(options.team);
+  const color = options.color || (team ? '#e0b04a' : '#d7443e');
+  const classes = ['avatar'];
+  if (team) classes.push('avatar--team');
+  if (photoUrl) classes.push('avatar--photo');
+  const label = name || (team ? 'Team' : 'Contestant');
+  if (photoUrl) {
+    return `<span class="${classes.join(' ')}" style="--avatar-color:${esc(color)}" aria-hidden="true">` +
+      `<img class="avatar-img" src="${esc(adminPhotoSrc(photoUrl))}" alt="${esc(label)}" loading="lazy" decoding="async"></span>`;
+  }
+  return `<span class="${classes.join(' ')}" style="--avatar-color:${esc(color)}" aria-hidden="true">${esc(initials(label))}</span>`;
+}
+
 function normalizeState(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
 
   const people = Array.isArray(source.people)
     ? source.people.filter(Boolean).map((person) => ({
         id: num(person.id),
-        name: String(person.name == null ? '' : person.name)
+        name: String(person.name == null ? '' : person.name),
+        email: String(person.email == null ? '' : person.email),
+        photoUrl: String(person.photoUrl == null ? '' : person.photoUrl)
       }))
     : [];
 
@@ -69,7 +108,8 @@ function normalizeState(raw) {
     ? source.teams.filter(Boolean).map((team) => ({
         id: num(team.id),
         name: String(team.name == null ? '' : team.name),
-        memberIds: Array.isArray(team.memberIds) ? team.memberIds.map(num) : []
+        memberIds: Array.isArray(team.memberIds) ? team.memberIds.map(num) : [],
+        photoUrl: String(team.photoUrl == null ? '' : team.photoUrl)
       }))
     : [];
 
@@ -143,7 +183,10 @@ async function api(path, options = {}) {
     headers: { Accept: 'application/json' }
   };
 
-  if (options.body !== undefined) {
+  if (options.body instanceof FormData) {
+    /* Let the browser set the multipart boundary. */
+    request.body = options.body;
+  } else if (options.body !== undefined) {
     request.headers['Content-Type'] = 'application/json';
     request.body = JSON.stringify(options.body);
   }
@@ -217,7 +260,7 @@ function showBanner(message) {
   banner.hidden = !message;
 }
 
-const FORM_ERROR_IDS = ['upload-error', 'csv-error', 'episodes-error', 'people-error', 'teams-error', 'ledger-error'];
+const FORM_ERROR_IDS = ['upload-error', 'csv-error', 'episodes-error', 'people-error', 'teams-error', 'ledger-error', 'password-error', 'umami-error'];
 
 function clearFormErrors() {
   FORM_ERROR_IDS.forEach((id) => setError(id, ''));
@@ -517,20 +560,60 @@ function renderPeople() {
     return;
   }
 
-  list.innerHTML = A.state.people.map((person) => `
-    <li class="admin-item">
-      <div class="admin-item__head">
-        <span class="badge badge--person">Person</span>
-        <span class="admin-item__title">${esc(person.name || 'Unnamed contestant')}</span>
-        <span class="admin-item__actions">
-          <button type="button" class="row-remove" data-action="delete-person" data-id="${person.id}"
-                  aria-label="Delete person ${esc(person.name || 'Unnamed contestant')}">
-            <span aria-hidden="true">×</span>
+  list.innerHTML = A.state.people.map((person) => {
+    const name = person.name || 'Unnamed contestant';
+    const editing = A.editingPersonId === person.id;
+    return `
+      <li class="admin-item admin-item--person">
+        <div class="admin-item__head">
+          ${avatarMarkup(name, person.photoUrl)}
+          <div class="admin-item__main">
+            <span class="admin-item__title">${esc(name)}</span>
+            ${person.email
+              ? `<a class="email-badge" href="mailto:${esc(person.email)}">${esc(person.email)}</a>`
+              : '<span class="admin-item__meta">No email set</span>'}
+          </div>
+          <span class="admin-item__actions">
+            <button type="button" class="row-remove" data-action="delete-person" data-id="${person.id}"
+                    aria-label="Delete person ${esc(name)}">
+              <span aria-hidden="true">×</span>
+            </button>
+          </span>
+        </div>
+
+        <div class="item-tools">
+          <button type="button" class="btn btn--ghost btn--sm" data-action="upload-person-photo" data-id="${person.id}">
+            ${person.photoUrl ? 'Change photo' : 'Add photo'}
           </button>
-        </span>
-      </div>
-    </li>
-  `).join('');
+          ${person.photoUrl ? `<button type="button" class="btn btn--danger btn--sm" data-action="remove-person-photo" data-id="${person.id}">Remove photo</button>` : ''}
+          <button type="button" class="btn btn--ghost btn--sm" data-action="edit-person" data-id="${person.id}" aria-expanded="${editing ? 'true' : 'false'}">
+            ${editing ? 'Editing…' : 'Edit details'}
+          </button>
+          <input type="file" class="file-input" accept="image/jpeg,image/png,image/gif,image/webp"
+                 data-photo-kind="person" data-id="${person.id}" hidden>
+        </div>
+
+        ${editing ? `
+          <form class="inline-edit" data-edit-person="${person.id}" novalidate>
+            <div class="form-grid">
+              <div class="field">
+                <label for="edit-person-name-${person.id}">Name</label>
+                <input id="edit-person-name-${person.id}" name="name" type="text" maxlength="100" required value="${esc(name)}">
+              </div>
+              <div class="field">
+                <label for="edit-person-email-${person.id}">Email <span class="muted">(optional)</span></label>
+                <input id="edit-person-email-${person.id}" name="email" type="email" maxlength="254" placeholder="alex@taskmaster.tv" value="${esc(person.email || '')}">
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn--sm">Save changes</button>
+              <button type="button" class="btn btn--ghost btn--sm" data-action="cancel-person-edit">Cancel</button>
+            </div>
+          </form>
+        ` : ''}
+      </li>
+    `;
+  }).join('');
 }
 
 function renderTeams() {
@@ -542,27 +625,81 @@ function renderTeams() {
     return;
   }
 
-  list.innerHTML = A.state.teams.map((team) => {
-    const members = team.memberIds
-      .map((id) => personById(id))
-      .filter(Boolean)
-      .map((person) => person.name || 'Unnamed');
+  list.innerHTML = A.state.teams.map((team, index) => {
+    const name = team.name || 'Unnamed team';
+    const members = membersOfTeam(team);
+    const editing = A.editingTeamId === team.id;
+    const color = ['#e0b04a', '#d7443e', '#b9895f', '#9a9a9a'][index % 4];
+    const memberPills = members.length
+      ? `<ul class="member-pills">${members.map((person) => `
+          <li class="member-pill">
+            ${avatarMarkup(person.name, person.photoUrl)}
+            <span>${esc(person.name || 'Unnamed contestant')}</span>
+          </li>
+        `).join('')}</ul>`
+      : '<p class="admin-item__meta">No members assigned</p>';
+
+    const memberChoices = A.state.people.map((person) => `
+      <label class="check">
+        <input type="checkbox" name="edit-team-member" value="${person.id}"${A.editTeamMembers.has(person.id) ? ' checked' : ''}>
+        <span title="${esc(person.name || 'Unnamed')}">${esc(person.name || 'Unnamed')}</span>
+      </label>
+    `).join('');
+
     return `
-      <li class="admin-item">
+      <li class="admin-item admin-item--team">
         <div class="admin-item__head">
-          <span class="badge badge--team">Team</span>
-          <span class="admin-item__title">${esc(team.name || 'Unnamed team')}</span>
+          ${avatarMarkup(name, team.photoUrl, { team: true, color })}
+          <div class="admin-item__main">
+            <span class="admin-item__title">${esc(name)}</span>
+            <span class="admin-item__meta">${members.length} ${members.length === 1 ? 'member' : 'members'}</span>
+          </div>
           <span class="admin-item__actions">
             <button type="button" class="row-remove" data-action="delete-team" data-id="${team.id}"
-                    aria-label="Delete team ${esc(team.name || 'Unnamed team')}">
+                    aria-label="Delete team ${esc(name)}">
               <span aria-hidden="true">×</span>
             </button>
           </span>
         </div>
-        <p class="hint" style="margin-top:4px">${esc(members.length ? members.join(' · ') : 'No members assigned')}</p>
+
+        ${memberPills}
+
+        <div class="item-tools">
+          <button type="button" class="btn btn--ghost btn--sm" data-action="upload-team-photo" data-id="${team.id}">
+            ${team.photoUrl ? 'Change photo' : 'Add photo'}
+          </button>
+          ${team.photoUrl ? `<button type="button" class="btn btn--danger btn--sm" data-action="remove-team-photo" data-id="${team.id}">Remove photo</button>` : ''}
+          <button type="button" class="btn btn--ghost btn--sm" data-action="edit-team" data-id="${team.id}" aria-expanded="${editing ? 'true' : 'false'}">
+            ${editing ? 'Editing…' : 'Edit team'}
+          </button>
+          <input type="file" class="file-input" accept="image/jpeg,image/png,image/gif,image/webp"
+                 data-photo-kind="team" data-id="${team.id}" hidden>
+        </div>
+
+        ${editing ? `
+          <form class="inline-edit" data-edit-team="${team.id}" novalidate>
+            <div class="field">
+              <label for="edit-team-name-${team.id}">Team name</label>
+              <input id="edit-team-name-${team.id}" name="name" type="text" maxlength="100" required value="${esc(name)}">
+            </div>
+            <fieldset class="subject-field">
+              <legend>Members</legend>
+              <div class="check-grid">${memberChoices || '<p class="check-note">Add contestants first.</p>'}</div>
+            </fieldset>
+            <div class="form-actions">
+              <button type="submit" class="btn btn--sm">Save team</button>
+              <button type="button" class="btn btn--ghost btn--sm" data-action="cancel-team-edit">Cancel</button>
+            </div>
+          </form>
+        ` : ''}
       </li>
     `;
   }).join('');
+}
+
+function membersOfTeam(team) {
+  if (!A.state || !team) return [];
+  return team.memberIds.map((id) => personById(id)).filter(Boolean);
 }
 
 function renderTeamMembers() {
@@ -731,6 +868,7 @@ function showLogin(message) {
   if (consoleView) consoleView.hidden = true;
   if (loginView) loginView.hidden = false;
   showLoginError(message || '');
+  setResetOpen(false);
 
   const input = $('password');
   if (input) {
@@ -750,6 +888,8 @@ async function enterConsole() {
   showBanner('');
   clearFormErrors();
 
+  updatePasswordStatus();
+
   try {
     await refreshState();
   } catch (error) {
@@ -757,6 +897,8 @@ async function enterConsole() {
     toast('Could not load the current data.', 'error');
     updateControls();
   }
+
+  loadUmamiSettings();
 }
 
 function handleSessionLost() {
@@ -1184,10 +1326,17 @@ async function createPerson(event) {
   setError('people-error', '');
 
   const input = $('person-name');
+  const emailInput = $('person-email');
   const name = input ? input.value.trim() : '';
+  const email = emailInput ? emailInput.value.trim() : '';
   if (!name) {
     setError('people-error', 'Give the contestant a name.');
     if (input) input.focus();
+    return;
+  }
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    setError('people-error', 'That email address does not look right.');
+    if (emailInput) emailInput.focus();
     return;
   }
 
@@ -1195,8 +1344,9 @@ async function createPerson(event) {
   setBusy(button, true);
 
   try {
-    await adminRequest('/api/admin/people', { method: 'POST', body: { name } });
+    await adminRequest('/api/admin/people', { method: 'POST', body: { name, email } });
     if (input) input.value = '';
+    if (emailInput) emailInput.value = '';
     toast('Person added.', 'success');
     await refreshAfterMutation('New person');
     if (input) input.focus();
@@ -1241,6 +1391,175 @@ async function createTeam(event) {
   } finally {
     setBusy(button, false);
     updateControls();
+  }
+}
+
+function resourceForKind(kind) {
+  return kind === 'team' ? 'teams' : 'people';
+}
+
+function photoButton(kind, id) {
+  return document.querySelector(`[data-action="upload-${kind}-photo"][data-id="${id}"]`);
+}
+
+async function uploadPhoto(kind, id, file) {
+  if (!file) return;
+
+  if (!PHOTO_TYPES.includes(file.type)) {
+    toast('Choose a JPEG, PNG, GIF or WebP image.', 'error');
+    return;
+  }
+  if (file.size > MAX_PHOTO_BYTES) {
+    toast('That image is larger than 2 MB. Pick a smaller one.', 'error');
+    return;
+  }
+
+  const button = photoButton(kind, id);
+  setBusy(button, true);
+  const form = new FormData();
+  form.append('photo', file, file.name || 'photo');
+
+  try {
+    await adminRequest(`/api/admin/${resourceForKind(kind)}/${id}/photo`, {
+      method: 'POST',
+      body: form
+    });
+    A.photoVersion += 1;
+    toast('Photo updated.', 'success');
+    await refreshAfterMutation('Photo');
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+async function removePhoto(kind, id, label) {
+  const what = kind === 'team' ? 'team' : 'person';
+  const confirmed = await confirmAction({
+    title: 'Remove this photo?',
+    message: `The ${what}${label ? ` ${label}` : ''} will fall back to initials. The record and its points are untouched.`,
+    confirmLabel: 'Remove photo'
+  });
+  if (!confirmed) return;
+
+  const button = document.querySelector(`[data-action="remove-${kind}-photo"][data-id="${id}"]`);
+  setBusy(button, true);
+  try {
+    await adminRequest(`/api/admin/${resourceForKind(kind)}/${id}/photo`, { method: 'DELETE' });
+    A.photoVersion += 1;
+    toast('Photo removed.', 'success');
+    await refreshAfterMutation('Photo removal');
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+function beginPersonEdit(id) {
+  A.editingPersonId = A.editingPersonId === id ? null : id;
+  A.editingTeamId = null;
+  renderPeople();
+  renderTeams();
+  if (A.editingPersonId) {
+    requestAnimationFrame(() => {
+      const input = $(`edit-person-name-${id}`);
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
+  }
+}
+
+function beginTeamEdit(id) {
+  const team = teamById(id);
+  A.editingPersonId = null;
+  A.editingTeamId = A.editingTeamId === id ? null : id;
+  A.editTeamMembers = team && A.editingTeamId ? new Set(team.memberIds) : new Set();
+  renderPeople();
+  renderTeams();
+  if (A.editingTeamId) {
+    requestAnimationFrame(() => {
+      const input = $(`edit-team-name-${id}`);
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
+  }
+}
+
+function cancelEdits() {
+  A.editingPersonId = null;
+  A.editingTeamId = null;
+  A.editTeamMembers = new Set();
+  renderPeople();
+  renderTeams();
+}
+
+async function savePersonEdit(form, id) {
+  const nameInput = form.querySelector('input[name="name"]');
+  const emailInput = form.querySelector('input[name="email"]');
+  const name = nameInput ? nameInput.value.trim() : '';
+  const email = emailInput ? emailInput.value.trim() : '';
+
+  if (!name) {
+    toast('Give the contestant a name.', 'error');
+    if (nameInput) nameInput.focus();
+    return;
+  }
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    toast('That email address does not look right.', 'error');
+    if (emailInput) emailInput.focus();
+    return;
+  }
+
+  const button = form.querySelector('button[type="submit"]');
+  setBusy(button, true);
+  try {
+    await adminRequest(`/api/admin/people/${id}`, {
+      method: 'PUT',
+      body: { name, email }
+    });
+    A.editingPersonId = null;
+    toast('Person updated.', 'success');
+    await refreshAfterMutation('Person update');
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+async function saveTeamEdit(form, id) {
+  const nameInput = form.querySelector('input[name="name"]');
+  const name = nameInput ? nameInput.value.trim() : '';
+  if (!name) {
+    toast('Give the team a name.', 'error');
+    if (nameInput) nameInput.focus();
+    return;
+  }
+
+  const memberIds = [...form.querySelectorAll('input[name="edit-team-member"]:checked')]
+    .map((input) => Number(input.value));
+
+  const button = form.querySelector('button[type="submit"]');
+  setBusy(button, true);
+  try {
+    await adminRequest(`/api/admin/teams/${id}`, {
+      method: 'PUT',
+      body: { name, memberIds }
+    });
+    A.editingTeamId = null;
+    A.editTeamMembers = new Set();
+    toast('Team updated.', 'success');
+    await refreshAfterMutation('Team update');
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    setBusy(button, false);
   }
 }
 
@@ -1384,6 +1703,251 @@ async function logout() {
   }
 }
 
+/* ---------- login password reset ---------- */
+
+function setResetOpen(open) {
+  const form = $('reset-form');
+  const loginForm = $('login-form');
+  const toggle = $('reset-toggle');
+  const cancel = $('reset-cancel');
+  if (!form || !loginForm) return;
+
+  form.hidden = !open;
+  loginForm.hidden = open;
+  if (toggle) {
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    toggle.textContent = open ? 'Back to sign in' : 'Reset password';
+  }
+  if (cancel) cancel.hidden = !open;
+  if (open) {
+    showLoginError('');
+    setError('reset-error', '');
+    const input = $('recovery-password');
+    if (input) {
+      input.value = '';
+      input.focus();
+    }
+    const fresh = $('reset-new-password');
+    if (fresh) fresh.value = '';
+  } else {
+    const input = $('password');
+    if (input) input.focus();
+  }
+}
+
+async function resetPassword(event) {
+  event.preventDefault();
+  setError('reset-error', '');
+
+  const recoveryInput = $('recovery-password');
+  const newInput = $('reset-new-password');
+  const recoveryPassword = recoveryInput ? recoveryInput.value : '';
+  const newPassword = newInput ? newInput.value.trim() : '';
+
+  if (!recoveryPassword) {
+    setError('reset-error', 'Enter the server recovery password (TM_ADMIN_PASSWORD).');
+    if (recoveryInput) recoveryInput.focus();
+    return;
+  }
+  if (newPassword && newPassword.length < 4) {
+    setError('reset-error', 'A new password needs at least 4 characters — or leave it blank to restore the default.');
+    if (newInput) newInput.focus();
+    return;
+  }
+
+  const button = $('reset-submit');
+  setBusy(button, true);
+
+  try {
+    const result = await api('/api/admin/password/reset', {
+      method: 'POST',
+      body: { recoveryPassword, newPassword }
+    });
+
+    if (!result.ok) {
+      const message = result.status === 401
+        ? 'That recovery password did not match the server’s TM_ADMIN_PASSWORD.'
+        : (result.data && result.data.error ? result.data.error : `Reset failed (${result.status}).`);
+      setError('reset-error', message);
+      return;
+    }
+
+    if (recoveryInput) recoveryInput.value = '';
+    if (newInput) newInput.value = '';
+    setResetOpen(false);
+    A.hasPasswordOverride = Boolean(newPassword);
+    await enterConsole();
+    updatePasswordStatus();
+    toast(result.data && result.data.resetToDefault
+      ? 'Password reset to the environment default. Signed in.'
+      : 'Password changed and signed in.', 'success');
+    const heading = document.querySelector('#console-view h1');
+    if (heading) {
+      heading.setAttribute('tabindex', '-1');
+      heading.focus();
+    }
+  } catch (error) {
+    setError('reset-error', error.message);
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+/* ---------- security + analytics ---------- */
+
+function updatePasswordStatus() {
+  const node = $('password-status');
+  if (!node) return;
+  node.textContent = A.hasPasswordOverride
+    ? 'A custom admin password is set. The environment password can still recover access.'
+    : 'Using the TM_ADMIN_PASSWORD environment default.';
+}
+
+async function changePassword(event) {
+  event.preventDefault();
+  setError('password-error', '');
+
+  const currentInput = $('current-password');
+  const newInput = $('new-password');
+  const confirmInput = $('confirm-password');
+  const currentPassword = currentInput ? currentInput.value : '';
+  const newPassword = newInput ? newInput.value.trim() : '';
+  const confirmPassword = confirmInput ? confirmInput.value.trim() : '';
+
+  if (!currentPassword) {
+    setError('password-error', 'Enter the current admin password.');
+    if (currentInput) currentInput.focus();
+    return;
+  }
+  if (newPassword.length < 4 || newPassword.length > 200) {
+    setError('password-error', 'The new password must be between 4 and 200 characters.');
+    if (newInput) newInput.focus();
+    return;
+  }
+  if (newPassword !== confirmPassword) {
+    setError('password-error', 'The new password and confirmation do not match.');
+    if (confirmInput) confirmInput.focus();
+    return;
+  }
+
+  const button = $('password-submit');
+  setBusy(button, true);
+  try {
+    const result = await api('/api/admin/password', {
+      method: 'POST',
+      body: { currentPassword, newPassword }
+    });
+
+    if (!result.ok) {
+      const message = result.status === 401
+        ? 'That current password is not right.'
+        : (result.data && result.data.error ? result.data.error : `Password change failed (${result.status}).`);
+      setError('password-error', message);
+      return;
+    }
+
+    if (currentInput) currentInput.value = '';
+    if (newInput) newInput.value = '';
+    if (confirmInput) confirmInput.value = '';
+    A.hasPasswordOverride = true;
+    updatePasswordStatus();
+    toast('Admin password changed.', 'success');
+  } catch (error) {
+    setError('password-error', error.message);
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+async function resetPasswordToDefault() {
+  const confirmed = await confirmAction({
+    title: 'Reset to the environment password?',
+    message: 'The stored override is removed, so the server’s TM_ADMIN_PASSWORD becomes the active admin password again. This cannot be undone, but you can set a new password afterwards.',
+    confirmLabel: 'Reset to default'
+  });
+  if (!confirmed) return;
+
+  const button = $('password-reset-default');
+  setBusy(button, true);
+  try {
+    await adminRequest('/api/admin/password/reset', {
+      method: 'POST',
+      body: { newPassword: '' }
+    });
+    A.hasPasswordOverride = false;
+    updatePasswordStatus();
+    toast('Admin password reset to the environment default.', 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+function fillUmami(settings) {
+  const enabled = $('umami-enabled');
+  const url = $('umami-url');
+  const website = $('umami-website');
+  const admin = $('umami-admin');
+  if (enabled) enabled.checked = Boolean(settings.enabled);
+  if (url) url.value = settings.trackerUrl || '';
+  if (website) website.value = settings.websiteId || '';
+  if (admin) admin.checked = Boolean(settings.enableAdminTracking);
+
+  const status = $('umami-status');
+  if (status) {
+    status.textContent = settings.enabled
+      ? `Tracking is on${settings.enableAdminTracking ? ', including this console' : ' for the public board'}.`
+      : 'Tracking is off. Nothing is sent to Umami.';
+  }
+}
+
+async function loadUmamiSettings() {
+  setError('umami-error', '');
+  try {
+    const settings = await adminRequest('/api/admin/umami');
+    fillUmami(settings || {});
+  } catch (error) {
+    setError('umami-error', `Could not load analytics settings. ${error.message}`);
+  }
+}
+
+async function saveUmami(event) {
+  event.preventDefault();
+  setError('umami-error', '');
+
+  const enabled = $('umami-enabled');
+  const url = $('umami-url');
+  const website = $('umami-website');
+  const admin = $('umami-admin');
+
+  const body = {
+    enabled: Boolean(enabled && enabled.checked),
+    trackerUrl: url ? url.value.trim() : '',
+    websiteId: website ? website.value.trim() : '',
+    enableAdminTracking: Boolean(admin && admin.checked)
+  };
+
+  if (body.enabled && !body.trackerUrl) {
+    setError('umami-error', 'A tracker URL is required when tracking is enabled.');
+    if (url) url.focus();
+    return;
+  }
+
+  const button = $('umami-submit');
+  setBusy(button, true);
+  try {
+    const saved = await adminRequest('/api/admin/umami', { method: 'PUT', body });
+    fillUmami(saved || body);
+    toast('Analytics settings saved.', 'success');
+  } catch (error) {
+    setError('umami-error', error.message);
+    toast(error.message, 'error');
+  } finally {
+    setBusy(button, false);
+  }
+}
+
 /* ---------- static event binding ---------- */
 
 function bindEvents() {
@@ -1392,6 +1956,20 @@ function bindEvents() {
     loginForm.addEventListener('submit', login);
     const password = $('password');
     if (password) password.addEventListener('input', () => showLoginError(''));
+  }
+
+  if ($('reset-toggle')) {
+    $('reset-toggle').addEventListener('click', () => {
+      const form = $('reset-form');
+      setResetOpen(form ? form.hidden : false);
+    });
+  }
+  if ($('reset-cancel')) {
+    $('reset-cancel').addEventListener('click', () => setResetOpen(false));
+  }
+  if ($('reset-form')) {
+    $('reset-form').addEventListener('submit', resetPassword);
+    $('reset-form').addEventListener('input', () => setError('reset-error', ''));
   }
 
   if ($('logout-btn')) $('logout-btn').addEventListener('click', logout);
@@ -1524,16 +2102,88 @@ function bindEvents() {
   const peopleList = $('people-list');
   if (peopleList) {
     peopleList.addEventListener('click', (event) => {
-      const button = event.target.closest('[data-action="delete-person"]');
-      if (button) deletePerson(Number(button.dataset.id), button);
+      const button = event.target.closest('[data-action]');
+      if (!button) return;
+      const id = Number(button.dataset.id);
+      const action = button.dataset.action;
+
+      if (action === 'delete-person') {
+        deletePerson(id, button);
+      } else if (action === 'edit-person') {
+        beginPersonEdit(id);
+      } else if (action === 'cancel-person-edit') {
+        cancelEdits();
+      } else if (action === 'upload-person-photo') {
+        const input = peopleList.querySelector(`input[data-photo-kind="person"][data-id="${id}"]`);
+        if (input) input.click();
+      } else if (action === 'remove-person-photo') {
+        const person = personById(id);
+        removePhoto('person', id, person ? person.name : '');
+      }
+    });
+
+    peopleList.addEventListener('change', (event) => {
+      const input = event.target.closest('input[data-photo-kind="person"]');
+      if (!input) return;
+      const file = input.files && input.files[0];
+      const id = Number(input.dataset.id);
+      uploadPhoto('person', id, file);
+      input.value = '';
+    });
+
+    peopleList.addEventListener('submit', (event) => {
+      const form = event.target.closest('form[data-edit-person]');
+      if (!form) return;
+      event.preventDefault();
+      savePersonEdit(form, Number(form.dataset.editPerson));
     });
   }
 
   const teamsList = $('teams-list');
   if (teamsList) {
     teamsList.addEventListener('click', (event) => {
-      const button = event.target.closest('[data-action="delete-team"]');
-      if (button) deleteTeam(Number(button.dataset.id), button);
+      const button = event.target.closest('[data-action]');
+      if (!button) return;
+      const id = Number(button.dataset.id);
+      const action = button.dataset.action;
+
+      if (action === 'delete-team') {
+        deleteTeam(id, button);
+      } else if (action === 'edit-team') {
+        beginTeamEdit(id);
+      } else if (action === 'cancel-team-edit') {
+        cancelEdits();
+      } else if (action === 'upload-team-photo') {
+        const input = teamsList.querySelector(`input[data-photo-kind="team"][data-id="${id}"]`);
+        if (input) input.click();
+      } else if (action === 'remove-team-photo') {
+        const team = teamById(id);
+        removePhoto('team', id, team ? team.name : '');
+      }
+    });
+
+    teamsList.addEventListener('change', (event) => {
+      const photoInput = event.target.closest('input[data-photo-kind="team"]');
+      if (photoInput) {
+        const file = photoInput.files && photoInput.files[0];
+        uploadPhoto('team', Number(photoInput.dataset.id), file);
+        photoInput.value = '';
+        return;
+      }
+
+      const box = event.target.closest('input[name="edit-team-member"]');
+      if (box) {
+        const id = Number(box.value);
+        if (box.checked) A.editTeamMembers.add(id);
+        else A.editTeamMembers.delete(id);
+      }
+    });
+
+    teamsList.addEventListener('submit', (event) => {
+      const form = event.target.closest('form[data-edit-team]');
+      if (!form) return;
+      event.preventDefault();
+      saveTeamEdit(form, Number(form.dataset.editTeam));
     });
   }
 
@@ -1550,6 +2200,21 @@ function bindEvents() {
       const button = event.target.closest('[data-action="delete-score"]');
       if (button) deleteScore(Number(button.dataset.id), button);
     });
+  }
+
+  const passwordForm = $('password-form');
+  if (passwordForm) {
+    passwordForm.addEventListener('submit', changePassword);
+    passwordForm.addEventListener('input', () => setError('password-error', ''));
+  }
+  if ($('password-reset-default')) {
+    $('password-reset-default').addEventListener('click', resetPasswordToDefault);
+  }
+
+  const umamiForm = $('umami-form');
+  if (umamiForm) {
+    umamiForm.addEventListener('submit', saveUmami);
+    umamiForm.addEventListener('input', () => setError('umami-error', ''));
   }
 
   window.addEventListener('beforeunload', (event) => {
@@ -1590,6 +2255,7 @@ async function init() {
   try {
     const session = await api('/api/admin/session');
     if (session.ok && session.data && session.data.authenticated) {
+      A.hasPasswordOverride = Boolean(session.data.hasPasswordOverride);
       await enterConsole();
     } else {
       showLogin(session.ok ? '' : 'Could not check your session. Try signing in.');

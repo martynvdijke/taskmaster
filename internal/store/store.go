@@ -36,7 +36,8 @@ func conflict(msg string) error { return &ConflictError{Msg: msg} }
 type Person struct {
 	ID       int64  `json:"id"`
 	Name     string `json:"name"`
-	PhotoURL string `json:"photoUrl"`
+	Email    string `json:"email"`
+	PhotoURL string `json:"photoUrl,omitempty"`
 }
 
 // Team is a named group of people.
@@ -89,11 +90,29 @@ type LeaderboardPerson struct {
 	Points   int64  `json:"points"`
 }
 
-// LeaderboardTeam is one team leaderboard row.
-type LeaderboardTeam struct {
-	TeamID int64  `json:"teamId"`
-	Name   string `json:"name"`
-	Points int64  `json:"points"`
+// TeamRank is one team leaderboard row. Points counts direct team scores only,
+// MemberPoints aggregates scores earned by the team's members and TotalPoints
+// combines both. ID and TeamID both identify the team for compatibility.
+type TeamRank struct {
+	ID           int64   `json:"id"`
+	TeamID       int64   `json:"teamId"`
+	Name         string  `json:"name"`
+	MemberIDs    []int64 `json:"memberIds"`
+	Points       int     `json:"points"`
+	MemberPoints int     `json:"memberPoints"`
+	TotalPoints  int     `json:"totalPoints"`
+	Rank         int     `json:"rank"`
+}
+
+// LeaderboardTeam is kept as an alias for existing callers.
+type LeaderboardTeam = TeamRank
+
+// SeriesPoint is one episode row in a distribution series.
+type SeriesPoint struct {
+	EpisodeID     int64          `json:"episodeId"`
+	EpisodeNumber int64          `json:"episodeNumber"`
+	EpisodeName   string         `json:"episodeName"`
+	Points        map[string]int `json:"points"`
 }
 
 // Leaderboard holds both rankings.
@@ -112,12 +131,25 @@ type SeriesRow struct {
 
 // State is the complete public application state.
 type State struct {
-	People      []Person    `json:"people"`
-	Teams       []Team      `json:"teams"`
-	Episodes    []Episode   `json:"episodes"`
-	Scores      []Score     `json:"scores"`
-	Leaderboard Leaderboard `json:"leaderboard"`
-	Series      []SeriesRow `json:"series"`
+	People                  []Person      `json:"people"`
+	Teams                   []Team        `json:"teams"`
+	Episodes                []Episode     `json:"episodes"`
+	Scores                  []Score       `json:"scores"`
+	Leaderboard             Leaderboard   `json:"leaderboard"`
+	Series                  []SeriesRow   `json:"series"`
+	TeamSeries              []SeriesPoint `json:"teamSeries"`
+	EpisodeDistribution     []SeriesPoint `json:"episodeDistribution"`
+	TeamEpisodeDistribution []SeriesPoint `json:"teamEpisodeDistribution"`
+	TaskSeries              []SeriesPoint `json:"taskSeries"`
+	TaskEpisodeDistribution []SeriesPoint `json:"taskEpisodeDistribution"`
+}
+
+// UmamiSettings controls the optional Umami analytics tracker.
+type UmamiSettings struct {
+	Enabled             bool   `json:"enabled"`
+	TrackerURL          string `json:"trackerUrl"`
+	WebsiteID           string `json:"websiteId"`
+	EnableAdminTracking bool   `json:"enableAdminTracking"`
 }
 
 // Store wraps a SQLite database.
@@ -200,6 +232,22 @@ CREATE TABLE IF NOT EXISTS score (
 CREATE INDEX IF NOT EXISTS idx_score_episode ON score(episode_id);
 CREATE INDEX IF NOT EXISTS idx_score_person ON score(person_id);
 CREATE INDEX IF NOT EXISTS idx_score_team ON score(team_id);
+
+CREATE TABLE IF NOT EXISTS admin_settings (
+	id                INTEGER PRIMARY KEY CHECK (id = 1),
+	password_override TEXT NOT NULL DEFAULT ''
+);
+INSERT OR IGNORE INTO admin_settings(id, password_override) VALUES (1, '');
+
+CREATE TABLE IF NOT EXISTS umami_settings (
+	id                    INTEGER PRIMARY KEY CHECK (id = 1),
+	enabled               INTEGER NOT NULL DEFAULT 1,
+	tracker_url           TEXT NOT NULL DEFAULT 'https://umami.vandijke.xyz',
+	website_id            TEXT NOT NULL DEFAULT '726a394e-0afb-4856-b6a1-af5ccb0532a9',
+	enable_admin_tracking INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO umami_settings(id, enabled, tracker_url, website_id, enable_admin_tracking)
+VALUES (1, 1, 'https://umami.vandijke.xyz', '726a394e-0afb-4856-b6a1-af5ccb0532a9', 0);
 `
 
 func (s *Store) migrate() error {
@@ -215,6 +263,7 @@ func (s *Store) migrate() error {
 	}{
 		{"person", "photo_mime", "TEXT NOT NULL DEFAULT ''"},
 		{"person", "photo_data", "BLOB"},
+		{"person", "email", "TEXT NOT NULL DEFAULT ''"},
 		{"team", "photo_mime", "TEXT NOT NULL DEFAULT ''"},
 		{"team", "photo_data", "BLOB"},
 	}
@@ -287,11 +336,31 @@ func validateName(raw string) (string, error) {
 	return name, nil
 }
 
+// validateEmail trims and validates an optional email address. An empty
+// string is valid and means "no email".
+func validateEmail(raw string) (string, error) {
+	email := strings.TrimSpace(raw)
+	if email == "" {
+		return "", nil
+	}
+	if utf8.RuneCountInString(email) > 254 {
+		return "", invalid("email must be at most 254 characters")
+	}
+	at := strings.Index(email, "@")
+	if at <= 0 || at == len(email)-1 {
+		return "", invalid("email is invalid")
+	}
+	if strings.ContainsAny(email, " \t\r\n") {
+		return "", invalid("email is invalid")
+	}
+	return email, nil
+}
+
 // ---------- People ----------
 
 // ListPeople returns people ordered by id.
 func (s *Store) ListPeople(ctx context.Context) ([]Person, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, (photo_mime <> '') FROM person ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, email, (photo_mime <> '') FROM person ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +369,7 @@ func (s *Store) ListPeople(ctx context.Context) ([]Person, error) {
 	for rows.Next() {
 		var p Person
 		var hasPhoto bool
-		if err := rows.Scan(&p.ID, &p.Name, &hasPhoto); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Email, &hasPhoto); err != nil {
 			return nil, err
 		}
 		if hasPhoto {
@@ -315,8 +384,8 @@ func (s *Store) ListPeople(ctx context.Context) ([]Person, error) {
 func (s *Store) GetPerson(id int64) (Person, error) {
 	var p Person
 	var hasPhoto bool
-	err := s.db.QueryRow(`SELECT id, name, (photo_mime <> '') FROM person WHERE id = ?`, id).
-		Scan(&p.ID, &p.Name, &hasPhoto)
+	err := s.db.QueryRow(`SELECT id, name, email, (photo_mime <> '') FROM person WHERE id = ?`, id).
+		Scan(&p.ID, &p.Name, &p.Email, &hasPhoto)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Person{}, ErrNotFound
 	}
@@ -329,13 +398,22 @@ func (s *Store) GetPerson(id int64) (Person, error) {
 	return p, nil
 }
 
-// CreatePerson inserts a person.
-func (s *Store) CreatePerson(ctx context.Context, rawName string) (Person, error) {
+// CreatePerson inserts a person. The optional email argument may be supplied
+// by new callers; omitting it stores an empty email.
+func (s *Store) CreatePerson(ctx context.Context, rawName string, email ...string) (Person, error) {
 	name, err := validateName(rawName)
 	if err != nil {
 		return Person{}, err
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO person(name) VALUES(?)`, name)
+	rawEmail := ""
+	if len(email) > 0 {
+		rawEmail = email[0]
+	}
+	addr, err := validateEmail(rawEmail)
+	if err != nil {
+		return Person{}, err
+	}
+	res, err := s.db.ExecContext(ctx, `INSERT INTO person(name, email) VALUES(?, ?)`, name, addr)
 	if err != nil {
 		if isUnique(err) {
 			return Person{}, conflict("a person with that name already exists")
@@ -346,33 +424,50 @@ func (s *Store) CreatePerson(ctx context.Context, rawName string) (Person, error
 	if err != nil {
 		return Person{}, err
 	}
-	return Person{ID: id, Name: name}, nil
+	return Person{ID: id, Name: name, Email: addr}, nil
 }
 
-// UpdatePerson renames a person.
-func (s *Store) UpdatePerson(ctx context.Context, id int64, rawName string) (Person, error) {
+// CreatePersonWithEmail inserts a person with an explicit email address.
+func (s *Store) CreatePersonWithEmail(ctx context.Context, name, email string) (Person, error) {
+	return s.CreatePerson(ctx, name, email)
+}
+
+// UpdatePerson renames a person and, when an email argument is supplied,
+// replaces its email address. Omitting the email preserves the stored value.
+func (s *Store) UpdatePerson(ctx context.Context, id int64, rawName string, email ...string) (Person, error) {
 	name, err := validateName(rawName)
 	if err != nil {
 		return Person{}, err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE person SET name = ? WHERE id = ?`, name, id)
-	if err != nil {
-		if isUnique(err) {
-			return Person{}, conflict("a person with that name already exists")
+	var res sql.Result
+	if len(email) > 0 {
+		addr, err := validateEmail(email[0])
+		if err != nil {
+			return Person{}, err
 		}
-		return Person{}, err
+		res, err = s.db.ExecContext(ctx, `UPDATE person SET name = ?, email = ? WHERE id = ?`, name, addr, id)
+		if err != nil {
+			if isUnique(err) {
+				return Person{}, conflict("a person with that name already exists")
+			}
+			return Person{}, err
+		}
+	} else {
+		res, err = s.db.ExecContext(ctx, `UPDATE person SET name = ? WHERE id = ?`, name, id)
+		if err != nil {
+			if isUnique(err) {
+				return Person{}, conflict("a person with that name already exists")
+			}
+			return Person{}, err
+		}
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		return Person{}, ErrNotFound
 	}
-	p := Person{ID: id, Name: name}
-	hasPhoto, err := s.personHasPhoto(id)
+	p, err := s.GetPerson(id)
 	if err != nil {
 		return Person{}, err
-	}
-	if hasPhoto {
-		p.PhotoURL = personPhotoURL(id)
 	}
 	return p, nil
 }
@@ -985,7 +1080,11 @@ func (s *Store) CreateScores(ctx context.Context, inputs []ScoreInput) (int, err
 	return n, nil
 }
 
-// ReplaceEpisodeScores atomically replaces every score for one episode.
+// ReplaceEpisodeScores atomically replaces the score scopes for one episode
+// that are present in inputs. When inputs is empty every score for the episode
+// is removed. Otherwise only the task scopes used by the payload are deleted:
+// entries without a task replace the episode-level scope, and each referenced
+// task replaces only that task's scores. Scores for other tasks are preserved.
 func (s *Store) ReplaceEpisodeScores(ctx context.Context, episodeID int64, inputs []ScoreInput) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1001,10 +1100,69 @@ func (s *Store) ReplaceEpisodeScores(ctx context.Context, episodeID int64, input
 	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM score WHERE episode_id = ?`, episodeID); err != nil {
-		return 0, err
+	if len(inputs) == 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM score WHERE episode_id = ?`, episodeID); err != nil {
+			return 0, err
+		}
+	} else {
+		replaceNilScope := false
+		taskIDs := map[int64]bool{}
+		for _, in := range inputs {
+			if in.TaskID == nil {
+				replaceNilScope = true
+			} else {
+				taskIDs[*in.TaskID] = true
+			}
+		}
+		if replaceNilScope {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM score WHERE episode_id = ? AND task_id IS NULL`, episodeID); err != nil {
+				return 0, err
+			}
+		}
+		for tid := range taskIDs {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM score WHERE episode_id = ? AND task_id = ?`, episodeID, tid); err != nil {
+				return 0, err
+			}
+		}
 	}
 	n, err := insertScores(ctx, tx, inputs)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// ReplaceTaskScores atomically replaces every score for one task. Scores for
+// other tasks and episode-level scores are left untouched.
+func (s *Store) ReplaceTaskScores(ctx context.Context, taskID int64, inputs []ScoreInput) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var episodeID int64
+	err = tx.QueryRowContext(ctx, `SELECT episode_id FROM task WHERE id = ?`, taskID).Scan(&episodeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	scoped := make([]ScoreInput, len(inputs))
+	tid := taskID
+	for i, in := range inputs {
+		in.EpisodeID = episodeID
+		in.TaskID = &tid
+		scoped[i] = in
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM score WHERE task_id = ?`, taskID); err != nil {
+		return 0, err
+	}
+	n, err := insertScores(ctx, tx, scoped)
 	if err != nil {
 		return 0, err
 	}
@@ -1071,7 +1229,7 @@ func (s *Store) State(ctx context.Context) (State, error) {
 		scores = []Score{}
 	}
 	st := State{People: people, Teams: teams, Episodes: episodes, Scores: scores}
-	st.Leaderboard, st.Series = ComputeRankings(st)
+	st.Leaderboard, st.Series = ComputeRankings(&st)
 	return st, nil
 }
 
@@ -1109,33 +1267,43 @@ func (s *Store) ListScores(ctx context.Context) ([]Score, error) {
 // ComputeRankings derives the leaderboards and cumulative series from a state.
 //
 // Team scores award their points to every member on the individual board and in
-// the cumulative series; the team board only counts team scores.
-func ComputeRankings(st State) (Leaderboard, []SeriesRow) {
-	members := map[int64][]int64{} // team id -> person ids
+// the cumulative series; the team board counts direct team scores (Points),
+// scores earned by members (MemberPoints) and their sum (TotalPoints).
+func ComputeRankings(st *State) (Leaderboard, []SeriesRow) {
+	members := map[int64][]int64{}     // team id -> person ids
+	personTeams := map[int64][]int64{} // person id -> team ids
 	for _, t := range st.Teams {
 		members[t.ID] = t.MemberIDs
+		for _, pid := range t.MemberIDs {
+			personTeams[pid] = append(personTeams[pid], t.ID)
+		}
 	}
 	personPoints := map[int64]int64{}
 	for _, p := range st.People {
 		personPoints[p.ID] = 0
 	}
 	teamPoints := map[int64]int64{}
+	teamMemberPoints := map[int64]int64{}
 	for _, t := range st.Teams {
 		teamPoints[t.ID] = 0
+		teamMemberPoints[t.ID] = 0
 	}
 	for _, sc := range st.Scores {
 		switch {
-		case sc.PersonID != nil:
-			personPoints[*sc.PersonID] += sc.Points
 		case sc.TeamID != nil:
 			teamPoints[*sc.TeamID] += sc.Points
 			for _, pid := range members[*sc.TeamID] {
 				personPoints[pid] += sc.Points
 			}
+		case sc.PersonID != nil:
+			personPoints[*sc.PersonID] += sc.Points
+			for _, tid := range personTeams[*sc.PersonID] {
+				teamMemberPoints[tid] += sc.Points
+			}
 		}
 	}
 
-	lb := Leaderboard{Individuals: []LeaderboardPerson{}, Teams: []LeaderboardTeam{}}
+	lb := Leaderboard{Individuals: []LeaderboardPerson{}, Teams: []TeamRank{}}
 	for _, p := range st.People {
 		lb.Individuals = append(lb.Individuals, LeaderboardPerson{PersonID: p.ID, Name: p.Name, Points: personPoints[p.ID]})
 	}
@@ -1147,15 +1315,36 @@ func ComputeRankings(st State) (Leaderboard, []SeriesRow) {
 		return a.Name < b.Name
 	})
 	for _, t := range st.Teams {
-		lb.Teams = append(lb.Teams, LeaderboardTeam{TeamID: t.ID, Name: t.Name, Points: teamPoints[t.ID]})
+		tr := TeamRank{
+			ID:           t.ID,
+			TeamID:       t.ID,
+			Name:         t.Name,
+			MemberIDs:    append([]int64(nil), t.MemberIDs...),
+			Points:       int(teamPoints[t.ID]),
+			MemberPoints: int(teamMemberPoints[t.ID]),
+		}
+		tr.TotalPoints = tr.Points + tr.MemberPoints
+		lb.Teams = append(lb.Teams, tr)
 	}
 	sort.SliceStable(lb.Teams, func(i, j int) bool {
 		a, b := lb.Teams[i], lb.Teams[j]
+		if a.TotalPoints != b.TotalPoints {
+			return a.TotalPoints > b.TotalPoints
+		}
 		if a.Points != b.Points {
 			return a.Points > b.Points
 		}
 		return a.Name < b.Name
 	})
+	lastTotal := 0
+	rank := 0
+	for i := range lb.Teams {
+		if i == 0 || lb.Teams[i].TotalPoints != lastTotal {
+			rank = i + 1
+			lastTotal = lb.Teams[i].TotalPoints
+		}
+		lb.Teams[i].Rank = rank
+	}
 
 	// Series: episodes in number/id order; cumulative points through each episode.
 	episodes := append([]Episode(nil), st.Episodes...)
@@ -1173,25 +1362,166 @@ func ComputeRankings(st State) (Leaderboard, []SeriesRow) {
 	for _, p := range st.People {
 		cumulative[p.ID] = 0
 	}
+	cumulativeTeam := map[int64]int64{}
+	for _, t := range st.Teams {
+		cumulativeTeam[t.ID] = 0
+	}
+	cumulativeTask := map[int64]int64{}
+	for _, ep := range st.Episodes {
+		for _, tk := range ep.Tasks {
+			cumulativeTask[tk.ID] = 0
+		}
+	}
 	series := []SeriesRow{}
+	teamSeries := []SeriesPoint{}
+	episodeDistribution := []SeriesPoint{}
+	teamEpisodeDistribution := []SeriesPoint{}
+	taskSeries := []SeriesPoint{}
+	taskEpisodeDistribution := []SeriesPoint{}
 	for _, ep := range episodes {
+		personEp := map[int64]int64{}
+		teamEp := map[int64]int64{}
+		taskEp := map[int64]int64{}
+		for _, p := range st.People {
+			personEp[p.ID] = 0
+		}
+		for _, t := range st.Teams {
+			teamEp[t.ID] = 0
+		}
+		for tid := range cumulativeTask {
+			taskEp[tid] = 0
+		}
 		for _, sc := range byEpisode[ep.ID] {
+			if sc.TaskID != nil {
+				taskEp[*sc.TaskID] += sc.Points
+			}
 			switch {
-			case sc.PersonID != nil:
-				cumulative[*sc.PersonID] += sc.Points
 			case sc.TeamID != nil:
+				teamEp[*sc.TeamID] += sc.Points
 				for _, pid := range members[*sc.TeamID] {
-					cumulative[pid] += sc.Points
+					personEp[pid] += sc.Points
+				}
+			case sc.PersonID != nil:
+				personEp[*sc.PersonID] += sc.Points
+				for _, tid := range personTeams[*sc.PersonID] {
+					teamEp[tid] += sc.Points
 				}
 			}
 		}
-		points := make(map[string]int64, len(cumulative))
-		for pid, v := range cumulative {
-			points[fmt.Sprintf("%d", pid)] = v
+
+		points := make(map[string]int64, len(personEp))
+		distribution := make(map[string]int, len(personEp))
+		for pid, v := range personEp {
+			cumulative[pid] += v
+			points[fmt.Sprintf("%d", pid)] = cumulative[pid]
+			distribution[fmt.Sprintf("%d", pid)] = int(v)
 		}
 		series = append(series, SeriesRow{EpisodeID: ep.ID, Number: ep.Number, Name: ep.Name, Points: points})
+		episodeDistribution = append(episodeDistribution, SeriesPoint{
+			EpisodeID: ep.ID, EpisodeNumber: ep.Number, EpisodeName: ep.Name, Points: distribution,
+		})
+
+		teamPointsMap := make(map[string]int, len(teamEp))
+		teamDistribution := make(map[string]int, len(teamEp))
+		for tid, v := range teamEp {
+			cumulativeTeam[tid] += v
+			teamPointsMap[fmt.Sprintf("%d", tid)] = int(cumulativeTeam[tid])
+			teamDistribution[fmt.Sprintf("%d", tid)] = int(v)
+		}
+		teamSeries = append(teamSeries, SeriesPoint{
+			EpisodeID: ep.ID, EpisodeNumber: ep.Number, EpisodeName: ep.Name, Points: teamPointsMap,
+		})
+		teamEpisodeDistribution = append(teamEpisodeDistribution, SeriesPoint{
+			EpisodeID: ep.ID, EpisodeNumber: ep.Number, EpisodeName: ep.Name, Points: teamDistribution,
+		})
+
+		taskPointsMap := make(map[string]int, len(taskEp))
+		taskDistribution := make(map[string]int, len(taskEp))
+		for tid, v := range taskEp {
+			cumulativeTask[tid] += v
+			taskPointsMap[fmt.Sprintf("%d", tid)] = int(cumulativeTask[tid])
+			taskDistribution[fmt.Sprintf("%d", tid)] = int(v)
+		}
+		taskSeries = append(taskSeries, SeriesPoint{
+			EpisodeID: ep.ID, EpisodeNumber: ep.Number, EpisodeName: ep.Name, Points: taskPointsMap,
+		})
+		taskEpisodeDistribution = append(taskEpisodeDistribution, SeriesPoint{
+			EpisodeID: ep.ID, EpisodeNumber: ep.Number, EpisodeName: ep.Name, Points: taskDistribution,
+		})
 	}
+	st.TeamSeries = teamSeries
+	st.EpisodeDistribution = episodeDistribution
+	st.TeamEpisodeDistribution = teamEpisodeDistribution
+	st.TaskSeries = taskSeries
+	st.TaskEpisodeDistribution = taskEpisodeDistribution
 	return lb, series
+}
+
+// ---------- Admin settings ----------
+
+// GetAdminPasswordOverride returns the stored password override, or "" when
+// the environment password is in effect.
+func (s *Store) GetAdminPasswordOverride(ctx context.Context) (string, error) {
+	var pw string
+	err := s.db.QueryRowContext(ctx, `SELECT password_override FROM admin_settings WHERE id = 1`).Scan(&pw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return pw, nil
+}
+
+// SetAdminPasswordOverride stores an override (min 4 characters) or clears it
+// with an empty string, restoring the environment password.
+func (s *Store) SetAdminPasswordOverride(ctx context.Context, password string) error {
+	if password != "" && utf8.RuneCountInString(password) < 4 {
+		return invalid("password must be at least 4 characters")
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE admin_settings SET password_override = ? WHERE id = 1`, password)
+	return err
+}
+
+// ---------- Umami settings ----------
+
+// GetUmamiSettings returns the analytics tracker configuration.
+func (s *Store) GetUmamiSettings(ctx context.Context) (UmamiSettings, error) {
+	var (
+		u                   UmamiSettings
+		enabled, adminTrack int
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT enabled, tracker_url, website_id, enable_admin_tracking FROM umami_settings WHERE id = 1`).
+		Scan(&enabled, &u.TrackerURL, &u.WebsiteID, &adminTrack)
+	if errors.Is(err, sql.ErrNoRows) {
+		return UmamiSettings{Enabled: true}, nil
+	}
+	if err != nil {
+		return UmamiSettings{}, err
+	}
+	u.Enabled = enabled != 0
+	u.EnableAdminTracking = adminTrack != 0
+	return u, nil
+}
+
+// UpdateUmamiSettings stores the tracker configuration, normalising strings.
+func (s *Store) UpdateUmamiSettings(ctx context.Context, u UmamiSettings) (UmamiSettings, error) {
+	u.TrackerURL = strings.TrimRight(strings.TrimSpace(u.TrackerURL), "/")
+	u.WebsiteID = strings.TrimSpace(u.WebsiteID)
+	enabled, adminTrack := 0, 0
+	if u.Enabled {
+		enabled = 1
+	}
+	if u.EnableAdminTracking {
+		adminTrack = 1
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE umami_settings SET enabled = ?, tracker_url = ?, website_id = ?, enable_admin_tracking = ? WHERE id = 1`,
+		enabled, u.TrackerURL, u.WebsiteID, adminTrack); err != nil {
+		return UmamiSettings{}, err
+	}
+	return s.GetUmamiSettings(ctx)
 }
 
 // NullableString distinguishes an absent JSON field from an explicit null.

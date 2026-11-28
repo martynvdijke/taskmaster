@@ -2,7 +2,10 @@
 package api
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"html"
 	"io"
 	"io/fs"
 	"log"
@@ -56,10 +59,15 @@ func (s *Server) routes() {
 	// Public auth endpoints (session is always answerable, login is the entry).
 	m.HandleFunc("POST /api/admin/login", s.handleLogin)
 	m.HandleFunc("GET /api/admin/session", s.handleSession)
+	m.HandleFunc("POST /api/admin/password/reset", s.handleResetPassword)
 
 	// Everything else under /api/admin requires a valid session.
 	m.Handle("POST /api/admin/logout", s.requireAuth(http.HandlerFunc(s.handleLogout)))
+	m.Handle("POST /api/admin/password", s.requireAuth(http.HandlerFunc(s.handleChangePassword)))
+	m.Handle("GET /api/admin/umami", s.requireAuth(http.HandlerFunc(s.handleGetUmami)))
+	m.Handle("PUT /api/admin/umami", s.requireAuth(http.HandlerFunc(s.handleUpdateUmami)))
 
+	m.Handle("GET /api/admin/people", s.requireAuth(http.HandlerFunc(s.handleListPeople)))
 	m.Handle("POST /api/admin/people", s.requireAuth(http.HandlerFunc(s.handleCreatePerson)))
 	m.Handle("PATCH /api/admin/people/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdatePerson)))
 	m.Handle("DELETE /api/admin/people/{id}", s.requireAuth(http.HandlerFunc(s.handleDeletePerson)))
@@ -75,9 +83,11 @@ func (s *Server) routes() {
 	m.Handle("POST /api/admin/episodes", s.requireAuth(http.HandlerFunc(s.handleCreateEpisode)))
 	m.Handle("PATCH /api/admin/episodes/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateEpisode)))
 	m.Handle("DELETE /api/admin/episodes/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteEpisode)))
+	m.Handle("PUT /api/admin/episodes/{id}/scores", s.requireAuth(http.HandlerFunc(s.handleReplaceEpisodeScoresByID)))
 
 	m.Handle("POST /api/admin/tasks", s.requireAuth(http.HandlerFunc(s.handleCreateTask)))
 	m.Handle("DELETE /api/admin/tasks/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteTask)))
+	m.Handle("PUT /api/admin/tasks/{id}/scores", s.requireAuth(http.HandlerFunc(s.handleReplaceTaskScores)))
 
 	m.Handle("POST /api/admin/scores", s.requireAuth(http.HandlerFunc(s.handleCreateScores)))
 	m.Handle("POST /api/admin/scores/replace-episode", s.requireAuth(http.HandlerFunc(s.handleReplaceEpisodeScores)))
@@ -199,9 +209,35 @@ func (s *Server) servePage(w http.ResponseWriter, name string) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	if script := s.umamiScript(name); script != "" {
+		data = bytes.Replace(data, []byte("</head>"), []byte(script+"</head>"), 1)
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	w.Write(data)
+}
+
+// umamiScript returns the tracker snippet for a page, or "" when tracking is
+// disabled, misconfigured, or not wanted on that page.
+func (s *Server) umamiScript(page string) string {
+	if s.st == nil {
+		return ""
+	}
+	u, err := s.st.GetUmamiSettings(context.Background())
+	if err != nil {
+		return ""
+	}
+	if !u.Enabled || u.TrackerURL == "" || u.WebsiteID == "" {
+		return ""
+	}
+	if page != "index.html" && page != "admin.html" {
+		return ""
+	}
+	if page == "admin.html" && !u.EnableAdminTracking {
+		return ""
+	}
+	src := strings.TrimRight(u.TrackerURL, "/") + "/script.js"
+	return `<script defer src="` + html.EscapeString(src) + `" data-website-id="` + html.EscapeString(u.WebsiteID) + `"></script>`
 }
 
 func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
@@ -251,6 +287,9 @@ var exactAPIPaths = map[string]bool{
 	"/api/admin/login":                  true,
 	"/api/admin/logout":                 true,
 	"/api/admin/session":                true,
+	"/api/admin/password":               true,
+	"/api/admin/password/reset":         true,
+	"/api/admin/umami":                  true,
 	"/api/admin/people":                 true,
 	"/api/admin/teams":                  true,
 	"/api/admin/episodes":               true,
@@ -273,6 +312,16 @@ func (s *Server) handleAPIFallback(w http.ResponseWriter, r *http.Request) {
 	if exactAPIPaths[p] {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
+	}
+	for _, prefix := range []string{"/api/admin/episodes/", "/api/admin/tasks/"} {
+		if rest, ok := strings.CutPrefix(p, prefix); ok {
+			if idPart, suffix, found := strings.Cut(rest, "/"); found && suffix == "scores" {
+				if _, err := strconv.ParseInt(idPart, 10, 64); err == nil {
+					writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+					return
+				}
+			}
+		}
 	}
 	for _, prefix := range idAPIPrefixes {
 		if rest, ok := strings.CutPrefix(p, prefix); ok {

@@ -1,16 +1,20 @@
 package api
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -88,12 +92,37 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "too many login attempts")
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(body.Password), []byte(s.password)) != 1 {
+	if !s.validPassword(r.Context(), body.Password) {
 		s.limiter.fail(ip, time.Now())
 		writeError(w, http.StatusUnauthorized, "invalid password")
 		return
 	}
 	s.limiter.reset(ip)
+	s.setSessionCookie(w)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// activePassword returns the stored override when one is set, otherwise the
+// environment password supplied at startup.
+func (s *Server) activePassword(ctx context.Context) string {
+	if s.st != nil {
+		if pw, err := s.st.GetAdminPasswordOverride(ctx); err == nil && pw != "" {
+			return pw
+		}
+	}
+	return s.password
+}
+
+// validPassword compares candidate against the active password in constant time.
+func (s *Server) validPassword(ctx context.Context, candidate string) bool {
+	return constantTimeEqual(candidate, s.activePassword(ctx))
+}
+
+func constantTimeEqual(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func (s *Server) setSessionCookie(w http.ResponseWriter) {
 	expiry := time.Now().Add(sessionLifetime)
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
@@ -104,7 +133,66 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Expires:  expiry,
 		MaxAge:   int(sessionLifetime.Seconds()),
 	})
-	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.CurrentPassword != "" && !s.validPassword(r.Context(), body.CurrentPassword) {
+		writeError(w, http.StatusUnauthorized, "invalid current password")
+		return
+	}
+	newPassword := strings.TrimSpace(body.NewPassword)
+	if n := utf8.RuneCountInString(newPassword); n < 4 || n > 200 {
+		writeError(w, http.StatusBadRequest, "new password must be between 4 and 200 characters")
+		return
+	}
+	if err := s.st.SetAdminPasswordOverride(r.Context(), newPassword); err != nil {
+		respondError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "hasOverride": true})
+}
+
+// handleResetPassword clears or replaces the password override. It works with
+// an admin session or with the environment recovery password from the login
+// screen.
+func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		RecoveryPassword string `json:"recoveryPassword"`
+		NewPassword      string `json:"newPassword"`
+	}
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+	if err := dec.Decode(&body); err != nil && err != io.EOF {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	authed := s.authenticated(r)
+	recovery := body.RecoveryPassword != "" && constantTimeEqual(body.RecoveryPassword, s.password)
+	if !authed && !recovery {
+		writeError(w, http.StatusUnauthorized, "invalid recovery password")
+		return
+	}
+	newPassword := strings.TrimSpace(body.NewPassword)
+	if newPassword != "" {
+		if n := utf8.RuneCountInString(newPassword); n < 4 || n > 200 {
+			writeError(w, http.StatusBadRequest, "new password must be between 4 and 200 characters")
+			return
+		}
+	}
+	if err := s.st.SetAdminPasswordOverride(r.Context(), newPassword); err != nil {
+		respondError(w, err)
+		return
+	}
+	if body.RecoveryPassword != "" {
+		s.setSessionCookie(w)
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "resetToDefault": newPassword == ""})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -121,7 +209,14 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]bool{"authenticated": s.authenticated(r)})
+	override := ""
+	if s.st != nil {
+		override, _ = s.st.GetAdminPasswordOverride(r.Context())
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{
+		"authenticated":       s.authenticated(r),
+		"hasPasswordOverride": override != "",
+	})
 }
 
 // clientIP extracts the peer address without trusting forwarding headers.
