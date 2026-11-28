@@ -1,3 +1,11 @@
+# [1.5.0](https://github.com/martynvdijke/taskmaster/compare/v1.4.1...v1.5.0) (2026-11-28)
+
+
+### Features
+
+* **backend:** backups, undo, json export/import, ranking tie-break and streaks ([95c31d0](https://github.com/martynvdijke/taskmaster/commit/95c31d0ee43d093f94ee4ea718b2f1abefeddb07))
+* **ui:** live mode, player profiles, recaps, backups and undo ([3fb76bc](https://github.com/martynvdijke/taskmaster/commit/3fb76bc1c92dc62dc93e3ea0eedfa5e6cff21d1e))
+
 ## [1.4.1](https://github.com/martynvdijke/taskmaster/compare/v1.4.0...v1.4.1) (2026-11-28)
 
 
