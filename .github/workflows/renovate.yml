@@ -22,10 +22,10 @@ jobs:
           token: ${{ secrets.RENOVATE_TOKEN }}
   otel:
     permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-      checks: read
+      contents: read # Required. To access the private repository
+      actions: read # Required. To read workflow runs
+      pull-requests: read # Optional. To read PR labels
+      checks: read # Optional. To read run annotations
     if: always()
     name: OpenTelemetry Export Trace
     runs-on: ubuntu-latest
@@ -37,3 +37,4 @@ jobs:
           otlpEndpoint: ${{ secrets.OTLP_ENDPOINT }}
           otlpHeaders: ${{ secrets.OTLP_HEADERS }}
           githubToken: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true
