@@ -1,3 +1,10 @@
+# [1.2.0](https://github.com/martynvdijke/taskmaster/compare/v1.1.0...v1.2.0) (2026-11-28)
+
+
+### Features
+
+* red and black typewriter re-skin ([1838a15](https://github.com/martynvdijke/taskmaster/commit/1838a1539ec5aa5708c8ebc2198aa91b76d3d9e3))
+
 # [1.1.0](https://github.com/martynvdijke/taskmaster/compare/v1.0.0...v1.1.0) (2026-11-27)
 
 
