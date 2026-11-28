@@ -1,3 +1,10 @@
+## [1.4.1](https://github.com/martynvdijke/taskmaster/compare/v1.4.0...v1.4.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* admin inline editing and stale scoring copy ([be1716f](https://github.com/martynvdijke/taskmaster/commit/be1716f7ff07b62b946e31b0657af1f4ba01cb19))
+
 # [1.4.0](https://github.com/martynvdijke/taskmaster/compare/v1.3.0...v1.4.0) (2026-11-28)
 
 
