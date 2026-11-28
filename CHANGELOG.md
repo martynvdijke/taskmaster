@@ -1,3 +1,10 @@
+# [1.3.0](https://github.com/martynvdijke/taskmaster/compare/v1.2.0...v1.3.0) (2026-11-28)
+
+
+### Features
+
+* show app version in the footer ([a78c36e](https://github.com/martynvdijke/taskmaster/commit/a78c36e552cb802332b5ef469d2ca674f12a2ed5))
+
 # [1.2.0](https://github.com/martynvdijke/taskmaster/compare/v1.1.0...v1.2.0) (2026-11-28)
 
 
