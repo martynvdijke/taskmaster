@@ -3,10 +3,12 @@
 /* Taskmaster Points — public dashboard.
    Vanilla JS, no build step. All leaderboard ordering comes from the server. */
 
+/* Chart inks stay inside the red / bone / grey family so the whole board
+   reads as one stamp. Dashes take over once the tones run out. */
 const PALETTE = [
-  '#e7b962', '#8fbcd4', '#e0916f', '#a9c2a0',
-  '#c9a7d8', '#f1e4c8', '#7dc4b2', '#e392a3',
-  '#c3cc72', '#9aa6e0', '#d79a55', '#b8a8d9'
+  '#e63946', '#f2efe9', '#ff8b95', '#9a9a9a',
+  '#c8102e', '#d9d4c8', '#b0646c', '#e6e3dc',
+  '#ff5f6d', '#7d7d7d', '#e3a1a8', '#8c1a26'
 ];
 const DASHES = ['7 4', '2 4', '11 5'];
 
@@ -80,6 +82,14 @@ function dashFor(state, personId) {
   const index = colorIndexFor(state, personId);
   if (index < PALETTE.length) return '';
   return DASHES[(Math.floor(index / PALETTE.length) - 1) % DASHES.length];
+}
+
+function initials(name) {
+  const parts = String(name == null ? '' : name).trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '?';
+  const first = parts[0].charAt(0);
+  const last = parts.length > 1 ? parts[parts.length - 1].charAt(0) : '';
+  return (first + last).toUpperCase();
 }
 
 /* ---------- state normalisation ---------- */
@@ -303,7 +313,7 @@ function renderLeaderboardRows(state) {
         <span class="sr-only">Rank ${rank}${tied ? ', tied' : ''}.</span>
         <div class="rank-body">
           <div class="rank-name">
-            <span class="person-dot" style="background:${color}" aria-hidden="true"></span>
+            <span class="avatar" style="--avatar-color:${color}" aria-hidden="true">${esc(initials(name))}</span>
             <span>${esc(name)}</span>
             ${winner ? `<span class="badge-leader">${tied ? 'Joint leader' : 'Leader'}</span>` : ''}
           </div>
@@ -589,7 +599,7 @@ function drawChart(state) {
 
   if (episodes.length === 1) {
     for (const entry of visible) {
-      parts.push(`<circle cx="${x(0).toFixed(1)}" cy="${y(entry.values[0]).toFixed(1)}" r="5" fill="${entry.color}" stroke="#14110f" stroke-width="2"></circle>`);
+      parts.push(`<circle cx="${x(0).toFixed(1)}" cy="${y(entry.values[0]).toFixed(1)}" r="5" fill="${entry.color}" stroke="#0b0b0b" stroke-width="2"></circle>`);
     }
   } else if (episodes.length <= 6) {
     parts.push('<g aria-hidden="true">');
@@ -834,7 +844,7 @@ function showChartTip(index, state) {
     hoverLine.setAttribute('x1', xPos.toFixed(1));
     hoverLine.setAttribute('x2', xPos.toFixed(1));
     hoverDots.innerHTML = series.map((entry) => (
-      `<circle cx="${xPos.toFixed(1)}" cy="${geo.y(entry.values[index]).toFixed(1)}" r="3.4" fill="${entry.color}" stroke="#14110f" stroke-width="1.5"></circle>`
+      `<circle cx="${xPos.toFixed(1)}" cy="${geo.y(entry.values[index]).toFixed(1)}" r="3.4" fill="${entry.color}" stroke="#0b0b0b" stroke-width="1.5"></circle>`
     )).join('');
   }
 
@@ -1107,8 +1117,8 @@ function renderScoreTable(state, episode, scores) {
       <th scope="row">
         <span class="subject-cell">
           ${row.type === 'person'
-            ? `<span class="person-dot" style="background:${row.color}" aria-hidden="true"></span>`
-            : '<span class="person-dot" style="background:transparent;box-shadow:inset 0 0 0 1px #e0b25c" aria-hidden="true"></span>'}
+            ? `<span class="avatar" style="--avatar-color:${row.color}" aria-hidden="true">${esc(initials(row.name))}</span>`
+            : `<span class="avatar avatar--team" style="--avatar-color:#ff5b66" aria-hidden="true">${esc(initials(row.name))}</span>`}
           <span title="${esc(row.name)}">${esc(row.name)}</span>
           ${row.type === 'team' ? '<span class="tag-team">Team</span>' : ''}
         </span>
@@ -1159,7 +1169,8 @@ async function loadState() {
   try {
     const response = await fetch('/api/state', {
       headers: { Accept: 'application/json' },
-      credentials: 'same-origin'
+      credentials: 'same-origin',
+      cache: 'no-store'
     });
 
     let payload = null;

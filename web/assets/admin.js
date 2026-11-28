@@ -139,6 +139,7 @@ async function api(path, options = {}) {
   const request = {
     method: options.method || 'GET',
     credentials: 'same-origin',
+    cache: 'no-store',
     headers: { Accept: 'application/json' }
   };
 
@@ -1042,7 +1043,9 @@ async function createEpisode(event) {
     return;
   }
 
-  let number = null;
+  let number = A.state && A.state.episodes.length
+    ? Math.max(0, ...A.state.episodes.map((episode) => episode.number)) + 1
+    : 1;
   const rawNumber = numberInput ? numberInput.value.trim() : '';
   if (rawNumber !== '') {
     const parsed = Number(rawNumber);
@@ -1054,9 +1057,11 @@ async function createEpisode(event) {
     number = parsed;
   }
 
-  const body = { name };
-  if (number != null) body.number = number;
-  if (dateInput && dateInput.value) body.playedOn = dateInput.value;
+  const body = {
+    number,
+    name,
+    playedOn: dateInput && dateInput.value ? dateInput.value : null
+  };
 
   const button = $('episode-submit');
   setBusy(button, true);
