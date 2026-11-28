@@ -1,3 +1,10 @@
+# [1.4.0](https://github.com/martynvdijke/taskmaster/compare/v1.3.0...v1.4.0) (2026-11-28)
+
+
+### Features
+
+* task-level scoring, history, photos, emails, admin reset & umami ([5f225da](https://github.com/martynvdijke/taskmaster/commit/5f225daad9b4863a49d8efdd9553a062e5dcc052))
+
 # [1.3.0](https://github.com/martynvdijke/taskmaster/compare/v1.2.0...v1.3.0) (2026-11-28)
 
 
