@@ -25,6 +25,9 @@ type Server struct {
 	limiter  *loginLimiter
 }
 
+// Version is reported by GET /api/version. main sets it from main.Version.
+var Version = "dev"
+
 // New builds a Server. web is the embedded filesystem rooted at web/.
 func New(st *store.Store, password string, web fs.FS) *Server {
 	s := &Server{
@@ -47,6 +50,7 @@ func (s *Server) routes() {
 
 	m.HandleFunc("GET /healthz", s.handleHealth)
 	m.HandleFunc("GET /api/state", s.handleState)
+	m.HandleFunc("GET /api/version", s.handleVersion)
 	m.HandleFunc("GET /api/photos/{kind}/{id}", s.handleGetPhoto)
 
 	// Public auth endpoints (session is always answerable, login is the entry).
@@ -173,6 +177,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"version": Version})
+}
+
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	s.servePage(w, "index.html")
 }
@@ -239,6 +247,7 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 
 var exactAPIPaths = map[string]bool{
 	"/api/state":                        true,
+	"/api/version":                      true,
 	"/api/admin/login":                  true,
 	"/api/admin/logout":                 true,
 	"/api/admin/session":                true,

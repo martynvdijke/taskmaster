@@ -1210,4 +1210,29 @@ async function loadState() {
   }
 }
 
+/* ---------- footer version ---------- */
+
+async function loadVersion() {
+  const node = document.querySelector('[data-version]');
+  if (!node) return;
+
+  try {
+    const response = await fetch('/api/version', {
+      headers: { Accept: 'application/json' },
+      credentials: 'same-origin',
+      cache: 'no-store'
+    });
+    if (!response.ok) return;
+
+    const payload = await response.json();
+    const raw = payload && typeof payload.version === 'string' ? payload.version.trim() : '';
+    const version = raw ? raw.replace(/^v/i, '').trim() : '';
+    if (!version) return;
+    node.textContent = `v${version.slice(0, 32)}`;
+  } catch (error) {
+    /* The version label is decoration; leave it out if the endpoint is missing. */
+  }
+}
+
 loadState();
+loadVersion();

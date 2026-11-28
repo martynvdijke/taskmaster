@@ -1114,3 +1114,23 @@ func TestPhotoDelete(t *testing.T) {
 		t.Errorf("unauthenticated delete = %d, want 401", status)
 	}
 }
+
+func TestAPIVersion(t *testing.T) {
+	e := newEnv(t)
+
+	saved := Version
+	Version = "test-1.2.3"
+	t.Cleanup(func() { Version = saved })
+
+	status, hdr, body := e.getWithHeaders("/api/version", "")
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/version = %d, want 200 (%s)", status, body)
+	}
+	if ct := hdr.Get("Content-Type"); ct != "application/json; charset=utf-8" {
+		t.Errorf("Content-Type = %q, want application/json; charset=utf-8", ct)
+	}
+	got := decodeBody[map[string]string](t, body)
+	if got["version"] != Version {
+		t.Errorf("version = %q, want %q", got["version"], Version)
+	}
+}

@@ -51,6 +51,7 @@ func main() {
 	dbPath := flag.String("db", defaultDBPath(), "SQLite database path (env TM_DB, then DATABASE_PATH)")
 	flag.Parse()
 
+	api.Version = Version
 	log.Printf("taskmaster %s", Version)
 
 	password := os.Getenv("TM_ADMIN_PASSWORD")

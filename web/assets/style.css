@@ -3,11 +3,8 @@
 
 :root {
   --ink: #0b0b0b;
-  --ink-deep: #080808;
   --ink-2: #0f0f0f;
   --panel: #141414;
-  --panel-2: #1a1a1a;
-  --panel-3: #202020;
   --paper: #f2efe9;
   --paper-soft: #cdc9c0;
   --muted: #9a9a9a;
@@ -18,7 +15,6 @@
   --red-text: #ff5b66;
   --red-wash: rgba(200, 16, 46, 0.1);
   --line: #2a2a2a;
-  --line-soft: rgba(255, 255, 255, 0.08);
   --line-strong: rgba(255, 255, 255, 0.16);
   --focus: #ff5b66;
   --radius: 3px;
@@ -397,9 +393,11 @@ a:hover {
   display: block;
   font-family: var(--mono);
   font-weight: 700;
-  font-size: clamp(1.3rem, 2.3vw, 1.7rem);
+  font-size: clamp(1.15rem, 2vw, 1.55rem);
   line-height: 1.1;
+  letter-spacing: -0.01em;
   font-variant-numeric: lining-nums tabular-nums;
+  white-space: nowrap;
   color: var(--paper);
 }
 
@@ -519,7 +517,7 @@ a:hover {
   font-weight: 700;
   letter-spacing: 0.22em;
   text-transform: uppercase;
-  color: var(--muted-dim);
+  color: var(--muted);
 }
 
 .rank-list {
@@ -1150,7 +1148,7 @@ a:hover {
 }
 
 .score-cell.is-missing {
-  color: #6f6f6f;
+  color: #8a8a8a;
 }
 
 .score-cell.is-neg {
@@ -1236,7 +1234,7 @@ a:hover {
 .table-hint {
   display: none;
   padding: 0 clamp(14px, 2.6vw, 24px) 12px;
-  color: var(--muted-dim);
+  color: var(--muted);
   font-size: 0.64rem;
 }
 
@@ -1385,6 +1383,28 @@ a:hover {
 
 .site-foot p {
   margin: 0;
+}
+
+.site-foot__version {
+  color: var(--muted);
+  font-size: 0.62rem;
+  letter-spacing: 0.1em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.site-foot__version::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: 7px;
+  background: var(--red);
+  vertical-align: 1px;
+}
+
+.site-foot__version:empty {
+  display: none;
 }
 
 /* ---------- buttons ---------- */
@@ -1568,7 +1588,7 @@ input[type="date"] {
 
 input::placeholder,
 textarea::placeholder {
-  color: #737373;
+  color: #7f7f7f;
 }
 
 input[type="checkbox"],

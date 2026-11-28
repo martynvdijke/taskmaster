@@ -1561,10 +1561,31 @@ function bindEvents() {
   });
 }
 
+/* ---------- footer version ---------- */
+
+async function loadVersion() {
+  const node = document.querySelector('[data-version]');
+  if (!node) return;
+
+  try {
+    const result = await api('/api/version');
+    if (!result.ok) return;
+
+    const payload = result.data;
+    const raw = payload && typeof payload.version === 'string' ? payload.version.trim() : '';
+    const version = raw ? raw.replace(/^v/i, '').trim() : '';
+    if (!version) return;
+    node.textContent = `v${version.slice(0, 32)}`;
+  } catch (error) {
+    /* The version label is decoration; leave it out if the endpoint is missing. */
+  }
+}
+
 /* ---------- boot ---------- */
 
 async function init() {
   bindEvents();
+  loadVersion();
 
   try {
     const session = await api('/api/admin/session');
