@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"html"
 	"io"
 	"io/fs"
 	"log"
 	"mime"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
@@ -204,14 +206,14 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	s.servePage(w, "index.html")
+	s.servePage(w, r, "index.html")
 }
 
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
-	s.servePage(w, "admin.html")
+	s.servePage(w, r, "admin.html")
 }
 
-func (s *Server) servePage(w http.ResponseWriter, name string) {
+func (s *Server) servePage(w http.ResponseWriter, r *http.Request, name string) {
 	if s.web == nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
@@ -221,12 +223,173 @@ func (s *Server) servePage(w http.ResponseWriter, name string) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	if name == "index.html" {
+		if meta, ok := s.recapMeta(r); ok {
+			data = applyRecapMeta(data, meta)
+		}
+	}
 	if script := s.umamiScript(name); script != "" {
 		data = bytes.Replace(data, []byte("</head>"), []byte(script+"</head>"), 1)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	w.Write(data)
+}
+
+// recapMeta is the crawler-visible metadata for a public episode recap.
+type recapMeta struct {
+	title       string
+	description string
+	url         string
+}
+
+// recapMeta builds metadata for a valid public episode recap request, or
+// reports false so the page keeps its generic metadata. It never fails the
+// page response.
+func (s *Server) recapMeta(r *http.Request) (recapMeta, bool) {
+	query := r.URL.Query()
+	if query.Get("view") == "live" {
+		return recapMeta{}, false
+	}
+	raw := query.Get("recap")
+	if raw == "" {
+		return recapMeta{}, false
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return recapMeta{}, false
+	}
+	if s.st == nil {
+		return recapMeta{}, false
+	}
+	origin, ok := requestOrigin(r)
+	if !ok {
+		return recapMeta{}, false
+	}
+	episodes, err := s.st.ListEpisodes(r.Context())
+	if err != nil {
+		log.Printf("recap metadata: list episodes: %v", err)
+		return recapMeta{}, false
+	}
+	var episode *store.Episode
+	for i := range episodes {
+		if episodes[i].ID == id {
+			episode = &episodes[i]
+			break
+		}
+	}
+	if episode == nil {
+		return recapMeta{}, false
+	}
+
+	description := fmt.Sprintf("Episode %d recap", episode.Number)
+	if name := strings.TrimSpace(episode.Name); name != "" {
+		description += ": " + name
+	}
+	description += " — tasks, scores and standout performances from Taskmaster Points."
+
+	return recapMeta{
+		title:       fmt.Sprintf("Episode %d recap — Taskmaster Points", episode.Number),
+		description: description,
+		url:         origin + "/?recap=" + strconv.FormatInt(id, 10),
+	}, true
+}
+
+// requestOrigin returns the absolute HTTP(S) origin for a request. The scheme
+// honours X-Forwarded-Proto only when it is exactly http or https; otherwise
+// it falls back to TLS detection. Invalid hosts are rejected.
+func requestOrigin(r *http.Request) (string, bool) {
+	scheme := ""
+	switch proto := r.Header.Get("X-Forwarded-Proto"); proto {
+	case "http", "https":
+		scheme = proto
+	default:
+		if r.TLS != nil {
+			scheme = "https"
+		} else {
+			scheme = "http"
+		}
+	}
+	if r.Host == "" {
+		return "", false
+	}
+	u, err := url.Parse(scheme + "://" + r.Host)
+	if err != nil || u.Scheme != scheme || u.Host == "" || u.Hostname() == "" ||
+		u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", false
+	}
+	return scheme + "://" + u.Host, true
+}
+
+// applyRecapMeta rewrites the page title and description meta tag, then adds
+// Open Graph, Twitter and canonical tags before </head>. Dynamic values are
+// HTML-escaped; a missing title or description is inserted rather than
+// silently dropped.
+func applyRecapMeta(data []byte, meta recapMeta) []byte {
+	page := string(data)
+	escTitle := html.EscapeString(meta.title)
+	escDescription := html.EscapeString(meta.description)
+	escURL := html.EscapeString(meta.url)
+
+	var extra strings.Builder
+
+	titleTag := "<title>" + escTitle + "</title>"
+	if replaced, ok := replaceBetween(page, "<title>", "</title>", titleTag); ok {
+		page = replaced
+	} else {
+		extra.WriteString(titleTag)
+	}
+
+	descriptionTag := `<meta name="description" content="` + escDescription + `">`
+	if replaced, ok := replaceMetaByAttr(page, `name="description"`, descriptionTag); ok {
+		page = replaced
+	} else {
+		extra.WriteString(descriptionTag)
+	}
+
+	extra.WriteString(`<meta property="og:type" content="website">`)
+	extra.WriteString(`<meta property="og:title" content="` + escTitle + `">`)
+	extra.WriteString(`<meta property="og:description" content="` + escDescription + `">`)
+	extra.WriteString(`<meta property="og:url" content="` + escURL + `">`)
+	extra.WriteString(`<meta name="twitter:card" content="summary">`)
+	extra.WriteString(`<link rel="canonical" href="` + escURL + `">`)
+
+	if i := strings.Index(page, "</head>"); i >= 0 {
+		page = page[:i] + extra.String() + page[i:]
+	}
+	return []byte(page)
+}
+
+// replaceBetween replaces the first open..close span with replacement.
+func replaceBetween(s, open, close, replacement string) (string, bool) {
+	start := strings.Index(s, open)
+	if start < 0 {
+		return s, false
+	}
+	rel := strings.Index(s[start+len(open):], close)
+	if rel < 0 {
+		return s, false
+	}
+	end := start + len(open) + rel + len(close)
+	return s[:start] + replacement + s[end:], true
+}
+
+// replaceMetaByAttr replaces the <meta> tag containing attr.
+func replaceMetaByAttr(s, attr, replacement string) (string, bool) {
+	idx := strings.Index(s, attr)
+	if idx < 0 {
+		return s, false
+	}
+	start := strings.LastIndex(s[:idx], "<meta")
+	if start < 0 {
+		return s, false
+	}
+	rel := strings.Index(s[idx:], ">")
+	if rel < 0 {
+		return s, false
+	}
+	end := idx + rel + 1
+	return s[:start] + replacement + s[end:], true
 }
 
 // umamiScript returns the tracker snippet for a page, or "" when tracking is
