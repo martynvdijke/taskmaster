@@ -1,3 +1,10 @@
+# [1.8.0](https://github.com/martynvdijke/taskmaster/compare/v1.7.0...v1.8.0) (2026-11-29)
+
+
+### Features
+
+* **api:** add share metadata for episode recaps ([1fb12ea](https://github.com/martynvdijke/taskmaster/commit/1fb12ea94e1b4f75e8abcddf2e75170865217c47))
+
 # [1.7.0](https://github.com/martynvdijke/taskmaster/compare/v1.6.0...v1.7.0) (2026-11-29)
 
 
