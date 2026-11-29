@@ -1,3 +1,10 @@
+# [1.9.0](https://github.com/martynvdijke/taskmaster/compare/v1.8.0...v1.9.0) (2026-11-29)
+
+
+### Features
+
+* **recap:** add full-season recap ([429bc07](https://github.com/martynvdijke/taskmaster/commit/429bc07b848e8170950d554074472727c0096e6c))
+
 # [1.8.0](https://github.com/martynvdijke/taskmaster/compare/v1.7.0...v1.8.0) (2026-11-29)
 
 
