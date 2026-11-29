@@ -1,3 +1,10 @@
+# [1.6.0](https://github.com/martynvdijke/taskmaster/compare/v1.5.1...v1.6.0) (2026-11-29)
+
+
+### Features
+
+* **live:** show recent task scores beside team standings ([589935b](https://github.com/martynvdijke/taskmaster/commit/589935b6ebcff8c0660b1ba884318fe18da4a13d))
+
 ## [1.5.1](https://github.com/martynvdijke/taskmaster/compare/v1.5.0...v1.5.1) (2026-11-28)
 
 # [1.5.0](https://github.com/martynvdijke/taskmaster/compare/v1.4.1...v1.5.0) (2026-11-28)
