@@ -1,3 +1,10 @@
+# [1.7.0](https://github.com/martynvdijke/taskmaster/compare/v1.6.0...v1.7.0) (2026-11-29)
+
+
+### Features
+
+* **live:** render task scores as a task by team matrix ([1793380](https://github.com/martynvdijke/taskmaster/commit/1793380af1d9f151e75e8d753f11f6b31fdef413))
+
 # [1.6.0](https://github.com/martynvdijke/taskmaster/compare/v1.5.1...v1.6.0) (2026-11-29)
 
 
