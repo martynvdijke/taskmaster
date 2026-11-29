@@ -4329,7 +4329,7 @@ html.is-modal {
 
 @media (min-width: 900px) {
   .live-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
   }
 }
 
@@ -4425,78 +4425,99 @@ html.is-modal {
 }
 
 .live-empty {
+  margin: 0;
   padding: clamp(20px, 5vh, 48px) 0;
   color: var(--muted);
   font-family: var(--mono);
   font-size: clamp(0.8rem, 1.2vw, 1rem);
 }
 
-.live-scores {
-  display: grid;
-  gap: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+.live-matrix-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
 }
 
-.live-score {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: clamp(10px, 1.4vw, 18px);
-  padding: clamp(8px, 1.2vh, 14px) clamp(8px, 1.4vw, 16px);
-  border-bottom: 1px solid var(--line);
-  will-change: transform;
-}
-
-.live-score__body {
-  display: block;
-  min-width: 0;
-}
-
-.live-score__who {
-  display: block;
-  overflow: hidden;
-  color: var(--cream);
-  font-family: var(--display);
-  font-weight: 600;
-  font-size: clamp(0.95rem, 1.6vw, 1.35rem);
-  line-height: 1.1;
-  letter-spacing: -0.01em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.live-score__task {
-  display: block;
-  margin-top: 2px;
-  overflow: hidden;
-  color: var(--muted);
+/* Task rows x team columns. The table stays at least wide enough for its
+   columns to breathe; the wrapper scrolls instead of crushing them. */
+.live-matrix {
+  width: 100%;
+  min-width: calc(11rem + var(--live-cols, 3) * 3.5rem);
+  border-collapse: collapse;
+  table-layout: fixed;
   font-family: var(--mono);
-  font-size: clamp(0.5rem, 0.8vw, 0.68rem);
-  letter-spacing: 0.04em;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.live-score__ep {
-  margin-right: 6px;
-  color: var(--red-text);
-  font-weight: 700;
-}
-
-.live-score__points {
-  color: var(--cream);
-  font-family: var(--mono);
-  font-weight: 700;
-  font-size: clamp(1.2rem, 2.4vw, 2rem);
-  line-height: 1;
+  font-size: clamp(0.72rem, 1vw, 0.9rem);
   font-variant-numeric: lining-nums tabular-nums;
 }
 
-.live-score.is-negative .live-score__points {
+.live-matrix th,
+.live-matrix td {
+  padding: clamp(8px, 1.2vh, 14px) clamp(6px, 0.9vw, 12px);
+  border-bottom: 1px solid var(--line);
+  text-align: center;
+  vertical-align: middle;
+}
+
+.live-matrix thead th {
+  padding-block: 0 clamp(6px, 1vh, 10px);
+  border-bottom: 1px solid var(--line-strong);
+  color: var(--brass-soft);
+  font-size: clamp(0.55rem, 0.85vw, 0.75rem);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  line-height: 1.25;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+
+.live-matrix thead .live-matrix__corner {
+  width: 38%;
+  color: var(--muted);
+  text-align: left;
+}
+
+.live-matrix thead th:not(.live-matrix__corner),
+.live-matrix tbody td {
+  border-left: 1px solid var(--line);
+}
+
+.live-matrix tbody th {
+  overflow: hidden;
+  color: var(--cream);
+  font-weight: 400;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-matrix__ep {
+  margin-right: 4px;
   color: var(--red-text);
+  font-weight: 700;
+  font-size: clamp(0.55rem, 0.9vw, 0.78rem);
+  letter-spacing: 0.04em;
+}
+
+.live-matrix__title {
+  color: var(--muted);
+  font-size: clamp(0.55rem, 0.9vw, 0.78rem);
+  letter-spacing: 0.03em;
+}
+
+.live-matrix__points {
+  color: var(--cream);
+  font-weight: 700;
+  font-size: clamp(1.1rem, 1.9vw, 1.6rem);
+  line-height: 1;
+}
+
+.live-matrix__points.is-negative {
+  color: var(--red-text);
+}
+
+.live-matrix__points.is-zero {
+  color: var(--muted-dim);
+  font-weight: 400;
 }
 
 .live-foot {
@@ -4562,9 +4583,12 @@ html.is-modal {
     white-space: normal;
   }
 
-  .live-score__task {
+  .live-matrix thead th {
+    letter-spacing: 0.06em;
+  }
+
+  .live-matrix tbody th {
     overflow: visible;
-    text-overflow: clip;
     white-space: normal;
   }
 }
