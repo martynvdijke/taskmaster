@@ -219,6 +219,82 @@ func TestRecapMetadataStoreFailureFallsBack(t *testing.T) {
 	assertGenericMetadata(t, body)
 }
 
+func TestRecapMetadataSeasonValid(t *testing.T) {
+	e := newRecapEnv(t)
+	e.login()
+	e.createEpisode(1, "First")
+	e.createEpisode(2, "Second")
+
+	status, body := e.getWithHeadersMap("/?recap=season&utm_source=share", nil)
+	if status != http.StatusOK {
+		t.Fatalf("season recap GET = %d", status)
+	}
+	page := string(body)
+
+	const wantTitle = "Season recap — Taskmaster Points"
+	if !strings.Contains(page, "<title>"+wantTitle+"</title>") {
+		t.Errorf("missing season title %q: %s", wantTitle, page)
+	}
+	if !strings.Contains(page, `<meta property="og:title" content="`+wantTitle+`">`) {
+		t.Errorf("missing season og:title: %s", page)
+	}
+	const wantDescription = "All 2 episodes — tasks, scores and standout performances from Taskmaster Points."
+	if !strings.Contains(page, wantDescription) {
+		t.Errorf("missing season description %q: %s", wantDescription, page)
+	}
+	wantURL := e.srv.URL + "/?recap=season"
+	if !strings.Contains(page, `<link rel="canonical" href="`+wantURL+`">`) {
+		t.Errorf("season canonical = missing or wrong, want %s: %s", wantURL, page)
+	}
+	if !strings.Contains(page, `<meta property="og:url" content="`+wantURL+`">`) {
+		t.Errorf("season og:url = missing or wrong, want %s: %s", wantURL, page)
+	}
+	if strings.Contains(page, "view=live") || strings.Contains(page, "utm_source") {
+		t.Errorf("season metadata leaked unrelated query parameters: %s", page)
+	}
+}
+
+func TestRecapMetadataSeasonEmptyStoreFallsBack(t *testing.T) {
+	e := newRecapEnv(t)
+
+	status, body := e.getWithHeadersMap("/?recap=season", nil)
+	if status != http.StatusOK {
+		t.Fatalf("season recap GET with empty store = %d, want 200", status)
+	}
+	assertGenericMetadata(t, body)
+}
+
+func TestRecapMetadataSeasonLiveFallsBack(t *testing.T) {
+	e := newRecapEnv(t)
+	e.login()
+	e.createEpisode(1, "Live Episode")
+
+	status, body := e.getWithHeadersMap("/?recap=season&view=live", nil)
+	if status != http.StatusOK {
+		t.Fatalf("season recap GET with view=live = %d, want 200", status)
+	}
+	assertGenericMetadata(t, body)
+}
+
+func TestRecapMetadataSeasonAdminUnaffected(t *testing.T) {
+	e := newRecapEnv(t)
+	e.login()
+	e.createEpisode(1, "Admin Season Episode")
+	e.createEpisode(2, "Admin Season Episode 2")
+
+	status, body := e.getWithHeadersMap("/admin?recap=season", nil)
+	if status != http.StatusOK {
+		t.Fatalf("admin GET = %d", status)
+	}
+	page := string(body)
+	if strings.Contains(page, "og:title") || strings.Contains(page, "canonical") {
+		t.Errorf("admin page received season recap metadata: %s", page)
+	}
+	if !strings.Contains(page, "<title>Admin</title>") {
+		t.Errorf("admin page title changed: %s", page)
+	}
+}
+
 func recapID(v int64) string {
 	return strconv.FormatInt(v, 10)
 }

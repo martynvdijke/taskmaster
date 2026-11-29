@@ -255,6 +255,9 @@ func (s *Server) recapMeta(r *http.Request) (recapMeta, bool) {
 	if raw == "" {
 		return recapMeta{}, false
 	}
+	if raw == "season" {
+		return s.seasonRecapMeta(r)
+	}
 	id, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || id <= 0 {
 		return recapMeta{}, false
@@ -292,6 +295,36 @@ func (s *Server) recapMeta(r *http.Request) (recapMeta, bool) {
 		title:       fmt.Sprintf("Episode %d recap — Taskmaster Points", episode.Number),
 		description: description,
 		url:         origin + "/?recap=" + strconv.FormatInt(id, 10),
+	}, true
+}
+
+// seasonRecapMeta builds metadata for the whole-season recap. It reports false
+// when there is nothing to describe, so the page keeps its generic metadata.
+func (s *Server) seasonRecapMeta(r *http.Request) (recapMeta, bool) {
+	if s.st == nil {
+		return recapMeta{}, false
+	}
+	origin, ok := requestOrigin(r)
+	if !ok {
+		return recapMeta{}, false
+	}
+	episodes, err := s.st.ListEpisodes(r.Context())
+	if err != nil {
+		log.Printf("recap metadata: list episodes: %v", err)
+		return recapMeta{}, false
+	}
+	count := len(episodes)
+	if count == 0 {
+		return recapMeta{}, false
+	}
+	noun := "episodes"
+	if count == 1 {
+		noun = "episode"
+	}
+	return recapMeta{
+		title:       "Season recap — Taskmaster Points",
+		description: fmt.Sprintf("All %d %s — tasks, scores and standout performances from Taskmaster Points.", count, noun),
+		url:         origin + "/?recap=season",
 	}, true
 }
 

@@ -1736,6 +1736,7 @@ function renderEpisodeScorecard(state, episodes) {
       <a class="btn btn--ghost btn--sm recap-open" id="episode-recap-link" href="/?recap=${selected}">
         Recap <span aria-hidden="true">→</span>
       </a>
+      <a class="btn btn--ghost btn--sm recap-open" href="/?recap=season">Season recap</a>
     </div>
     <div id="episode-body"></div>
   `;
@@ -2198,7 +2199,10 @@ async function loadState() {
     }
 
     if (pageState.mode === 'recap') {
-      dashboard.innerHTML = recapMissing(message);
+      const kind = new URLSearchParams(window.location.search).get('recap') === 'season'
+        ? 'season'
+        : 'episode';
+      dashboard.innerHTML = recapMissing(message, kind);
       return;
     }
 
@@ -2858,11 +2862,12 @@ function showLiveError(message) {
 
 /* ---------- episode recap ---------- */
 
-function recapMissing(message) {
+function recapMissing(message, kind = 'episode') {
+  const season = kind === 'season';
   return `
     <div class="recap-hold">
-      <p class="eyebrow">Episode recap</p>
-      <h1>That episode is missing</h1>
+      <p class="eyebrow">${season ? 'Season recap' : 'Episode recap'}</p>
+      <h1>${season ? 'The season is missing' : 'That episode is missing'}</h1>
       <p>${esc(message || 'The recap could not be found. It may have been deleted.')}</p>
       <p><a class="btn btn--ghost" href="/">← Back to the points table</a></p>
     </div>
@@ -2987,8 +2992,13 @@ function recapStandouts(state, episode, distribution, teamDistribution) {
 }
 
 function renderRecap(state) {
-  const dashboard = document.getElementById('dashboard');
   const params = new URLSearchParams(window.location.search);
+  if (params.get('recap') === 'season') {
+    renderSeasonRecap(state);
+    return;
+  }
+
+  const dashboard = document.getElementById('dashboard');
   const id = num(params.get('recap'));
   const episode = state.episodes.find((item) => item.id === id);
 
@@ -3049,6 +3059,7 @@ function renderRecap(state) {
           <a class="btn btn--ghost btn--sm" href="/">← Back to the board</a>
           <button type="button" class="btn btn--ghost btn--sm" id="recap-copy">Copy link</button>
           <button type="button" class="btn btn--ghost btn--sm" id="recap-print">Print / save PDF</button>
+          <a class="btn btn--ghost btn--sm" href="/?recap=season">Full season recap →</a>
         </div>
       </header>
 
@@ -3091,6 +3102,300 @@ function renderRecap(state) {
         ${scores.length
           ? renderScoreTable(state, episode, scores)
           : '<p class="empty-inline">No scores were recorded for this episode.</p>'}
+      </section>
+
+      <p class="recap-foot">Generated from the public board · Taskmaster Points</p>
+    </article>
+  `;
+
+  bindRecapActions();
+}
+
+/* ---------- season recap ---------- */
+
+function seasonRanks(rows, pointsOf) {
+  let rank = 0;
+  let previous = null;
+  return rows.map((row, index) => {
+    const points = pointsOf(row);
+    if (index === 0 || points !== previous) rank = index + 1;
+    previous = points;
+    return { ...row, rank };
+  });
+}
+
+function seasonChampions(state) {
+  const photos = new Map(state.people.map((person) => [person.id, person.photoUrl || '']));
+  const teamPhotos = new Map(state.teams.map((team) => [team.id, team.photoUrl || '']));
+
+  const individuals = seasonRanks(
+    state.leaderboard.individuals.map((row) => ({
+      id: row.personId,
+      name: row.name || 'Unnamed contestant',
+      points: num(row.points),
+      firsts: num(row.firsts),
+      photoUrl: photos.get(row.personId) || ''
+    })),
+    (row) => row.points
+  );
+
+  const teams = state.leaderboard.teams.map((row) => ({
+    id: row.teamId,
+    name: row.name || 'Unnamed team',
+    points: num(row.totalPoints),
+    firsts: num(row.firsts),
+    rank: num(row.rank) || 1,
+    photoUrl: teamPhotos.get(row.teamId) || ''
+  }));
+
+  const bestPersonPoints = individuals.reduce((max, row) => Math.max(max, row.points), 0);
+  const personWinners = bestPersonPoints > 0
+    ? individuals.filter((row) => row.rank === 1 && row.points === bestPersonPoints)
+    : [];
+
+  const bestTeamPoints = teams.reduce((max, row) => Math.max(max, row.points), 0);
+  const teamWinners = bestTeamPoints > 0
+    ? teams.filter((row) => row.rank === 1 && row.points === bestTeamPoints)
+    : [];
+
+  const order = new Map(sortedEpisodes(state).map((episode, index) => [episode.id, index]));
+  const taskById = new Map();
+  for (const episode of state.episodes) {
+    for (const task of episode.tasks || []) taskById.set(task.id, { task, episode });
+  }
+  const peopleById = new Map(state.people.map((person) => [person.id, person]));
+  const teamsById = new Map(state.teams.map((team) => [team.id, team]));
+
+  let best = null;
+  for (const score of state.scores) {
+    if (score.taskId == null) continue;
+    const points = num(score.points);
+    if (points <= 0) continue;
+    const found = taskById.get(score.taskId);
+    if (!found) continue;
+
+    const person = score.personId != null ? peopleById.get(score.personId) : null;
+    const team = score.teamId != null ? teamsById.get(score.teamId) : null;
+    const candidate = {
+      points,
+      name: (person && person.name) || (team && team.name) ||
+        (person ? 'Unnamed contestant' : team ? 'Unnamed team' : 'Someone'),
+      task: found.task.title || 'Untitled task',
+      episodeNumber: num(found.episode.number),
+      order: order.has(found.episode.id) ? order.get(found.episode.id) : -1
+    };
+
+    if (!best || candidate.points > best.points ||
+      (candidate.points === best.points && candidate.order > best.order)) {
+      best = candidate;
+    }
+  }
+
+  return { individuals, teams, personWinners, teamWinners, best };
+}
+
+function renderSeasonRecap(state) {
+  const dashboard = document.getElementById('dashboard');
+  if (!dashboard) return;
+
+  const episodes = sortedEpisodes(state);
+  if (!episodes.length) {
+    dashboard.innerHTML = recapMissing('No episodes have been played yet.', 'season');
+    return;
+  }
+
+  document.title = 'Season recap — Taskmaster Points';
+
+  const taskCount = episodes.reduce((total, episode) => total + (episode.tasks || []).length, 0);
+  const firstDate = formatDate(episodes[0].playedOn);
+  const lastDate = formatDate(episodes[episodes.length - 1].playedOn);
+  const range = firstDate && lastDate
+    ? (firstDate === lastDate ? firstDate : `${firstDate} – ${lastDate}`)
+    : '';
+
+  const meta = [
+    `${episodes.length} ${episodes.length === 1 ? 'episode' : 'episodes'}`,
+    `${taskCount} ${taskCount === 1 ? 'task' : 'tasks'}`,
+    `${state.scores.length} ${state.scores.length === 1 ? 'score' : 'scores'}`,
+    range
+  ].filter(Boolean).map(esc).join(' · ');
+
+  const champions = seasonChampions(state);
+
+  const winnerList = (rows, decorate, empty) => (rows.length
+    ? `<ul class="recap-winners">${rows.map((row) => `
+        <li class="recap-winner">
+          ${avatarMarkup(row.name, row.photoUrl, decorate(row))}
+          <span class="recap-winner__name">${esc(row.name)}</span>
+          <span class="recap-winner__pts">${formatPoints(row.points)}<small>pts</small></span>
+        </li>`).join('')}</ul>`
+    : `<p class="empty-inline">${esc(empty)}</p>`);
+
+  const bestScore = champions.best
+    ? `<p class="recap-season__value">${esc(champions.best.name)}</p>
+      <p class="recap-season__note">${formatPoints(champions.best.points)} points · E${esc(champions.best.episodeNumber)} · ${esc(champions.best.task)}</p>`
+    : '<p class="empty-inline">No task scores have been recorded.</p>';
+
+  const teamRows = champions.teams.length
+    ? champions.teams.map((row) => `
+        <tr>
+          <td class="recap-pos">${row.rank}</td>
+          <th scope="row">${esc(row.name)}</th>
+          <td class="recap-total">${formatPoints(row.points)}</td>
+          <td class="recap-gain">${formatPoints(row.firsts)}</td>
+        </tr>`).join('')
+    : '';
+
+  const peopleRows = champions.individuals.length
+    ? champions.individuals.map((row) => `
+        <tr>
+          <td class="recap-pos">${row.rank}</td>
+          <th scope="row">${esc(row.name)}</th>
+          <td class="recap-total">${formatPoints(row.points)}</td>
+          <td class="recap-gain">${formatPoints(row.firsts)}</td>
+        </tr>`).join('')
+    : '';
+
+  const episodeWinner = (episode) => {
+    const rows = state.leaderboard.individuals.map((entry) => ({
+      name: entry.name || 'Unnamed contestant',
+      points: distributionValue(state.episodeDistribution, episode.id, entry.personId)
+    }));
+    const best = rows.reduce((max, row) => Math.max(max, row.points), 0);
+    if (best <= 0) return null;
+    return { points: best, names: rows.filter((row) => row.points === best).map((row) => row.name) };
+  };
+
+  const episodeTeamWinner = (episode) => {
+    const rows = state.leaderboard.teams.map((entry) => ({
+      name: entry.name || 'Unnamed team',
+      points: distributionValue(state.teamEpisodeDistribution, episode.id, entry.teamId)
+    }));
+    const best = rows.reduce((max, row) => Math.max(max, row.points), 0);
+    if (best <= 0) return null;
+    return { points: best, names: rows.filter((row) => row.points === best).map((row) => row.name) };
+  };
+
+  const episodeRows = episodes.map((episode) => {
+    const person = episodeWinner(episode);
+    const team = episodeTeamWinner(episode);
+    const date = formatDate(episode.playedOn);
+    return `
+      <tr>
+        <td class="recap-pos">E${esc(episode.number)}</td>
+        <th scope="row"><a href="/?recap=${episode.id}">${esc(episode.name || `Episode ${episode.number}`)}</a></th>
+        <td>${esc(date || '—')}</td>
+        <td>${person
+          ? `${person.names.map(esc).join(' & ')} <span class="recap-gain">(${formatPoints(person.points)})</span>`
+          : '—'}</td>
+        <td>${team
+          ? `${team.names.map(esc).join(' & ')} <span class="recap-gain">(${formatPoints(team.points)})</span>`
+          : '—'}</td>
+      </tr>`;
+  }).join('');
+
+  const scoreBlocks = episodes
+    .map((episode) => ({
+      episode,
+      scores: state.scores.filter((score) => score.episodeId === episode.id)
+    }))
+    .filter((entry) => entry.scores.length)
+    .map(({ episode, scores }) => `
+      <section class="panel recap-season__episode" aria-labelledby="season-episode-${episode.id}">
+        <div class="recap-block recap-season__episode-head">
+          <h3 id="season-episode-${episode.id}">E${esc(episode.number)}${episode.name ? ` — ${esc(episode.name)}` : ''}</h3>
+          <a class="btn btn--ghost btn--sm" href="/?recap=${episode.id}">Episode recap →</a>
+        </div>
+        ${renderScoreTable(state, episode, scores)}
+      </section>`)
+    .join('');
+
+  dashboard.innerHTML = `
+    <article class="recap">
+      <header class="recap__head">
+        <p class="eyebrow">Season recap · Taskmaster Points</p>
+        <h1>The season in review</h1>
+        <p class="recap__meta">${meta}</p>
+        <div class="recap__actions">
+          <a class="btn btn--ghost btn--sm" href="/">← Back to the board</a>
+          <button type="button" class="btn btn--ghost btn--sm" id="recap-copy">Copy link</button>
+          <button type="button" class="btn btn--ghost btn--sm" id="recap-print">Print / save PDF</button>
+        </div>
+      </header>
+
+      <section class="panel recap-block" aria-labelledby="season-champions-title">
+        <h2 id="season-champions-title">Champions</h2>
+        <p class="recap-block__lede">The season's winners and the biggest single task score.</p>
+        <div class="recap-season__champ-grid">
+          <div class="recap-season__champ">
+            <p class="recap-season__label">Individual</p>
+            ${winnerList(champions.personWinners, (row) => ({ color: personColor(state, row.id) }),
+              'No individual points have been awarded yet.')}
+          </div>
+          <div class="recap-season__champ">
+            <p class="recap-season__label">Team</p>
+            ${winnerList(champions.teamWinners, (row) => ({ team: true, color: teamColor(state, row.id) }),
+              'No team points have been awarded yet.')}
+          </div>
+          <div class="recap-season__champ">
+            <p class="recap-season__label">Highest single task score</p>
+            ${bestScore}
+          </div>
+        </div>
+      </section>
+
+      <section class="recap-season__section" aria-labelledby="season-standings-title">
+        <h2 class="recap-season__title" id="season-standings-title">Final standings</h2>
+        <div class="recap-season__tables">
+          <div class="panel recap-block">
+            <h3>Teams</h3>
+            ${teamRows
+              ? `<div class="table-scroll"><table class="recap-table">
+                  <caption class="recap-table__caption">Team standings</caption>
+                  <thead><tr><th scope="col">Pos</th><th scope="col">Team</th><th scope="col">Points</th><th scope="col">Wins</th></tr></thead>
+                  <tbody>${teamRows}</tbody>
+                </table></div>`
+              : '<p class="empty-inline">No teams are on the board.</p>'}
+          </div>
+          <div class="panel recap-block">
+            <h3>Contestants</h3>
+            ${peopleRows
+              ? `<div class="table-scroll"><table class="recap-table">
+                  <caption class="recap-table__caption">Individual standings</caption>
+                  <thead><tr><th scope="col">Pos</th><th scope="col">Player</th><th scope="col">Points</th><th scope="col">Wins</th></tr></thead>
+                  <tbody>${peopleRows}</tbody>
+                </table></div>`
+              : '<p class="empty-inline">No contestants are on the board.</p>'}
+          </div>
+        </div>
+      </section>
+
+      <section class="recap-season__section" aria-labelledby="season-episodes-title">
+        <h2 class="recap-season__title" id="season-episodes-title">Episode by episode</h2>
+        <div class="panel recap-block">
+          <div class="table-scroll">
+            <table class="recap-table recap-season__episodes-table">
+              <caption class="recap-table__caption">Every episode, oldest first</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Ep</th>
+                  <th scope="col">Episode</th>
+                  <th scope="col">Date</th>
+                  <th scope="col">Winner</th>
+                  <th scope="col">Top team</th>
+                </tr>
+              </thead>
+              <tbody>${episodeRows}</tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="recap-season__section" aria-labelledby="season-tasks-title">
+        <h2 class="recap-season__title" id="season-tasks-title">Task by task</h2>
+        <div class="recap-season__episodes">
+          ${scoreBlocks || '<p class="empty-inline">No scores have been recorded yet.</p>'}
+        </div>
       </section>
 
       <p class="recap-foot">Generated from the public board · Taskmaster Points</p>

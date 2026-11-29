@@ -4661,7 +4661,8 @@ html.is-modal {
   padding: clamp(16px, 3vw, 26px);
 }
 
-.recap-block h2 {
+.recap-block h2,
+.recap-block h3 {
   margin: 0 0 4px;
   font-family: var(--display);
   font-weight: 600;
@@ -4881,6 +4882,122 @@ html.is-modal {
 
 .recap-hold .btn {
   margin-top: 8px;
+}
+
+/* ---------- season recap ---------- */
+
+.recap-season__section {
+  margin-top: clamp(20px, 3vw, 30px);
+}
+
+.recap-season__title {
+  margin: 0 0 10px;
+  color: var(--brass-soft);
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+}
+
+.recap-season__champ-grid {
+  display: grid;
+  gap: clamp(12px, 2vw, 18px);
+  margin-top: 12px;
+}
+
+.recap-season__champ {
+  min-width: 0;
+  padding: clamp(12px, 2vw, 18px);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.recap-season__label {
+  margin: 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.55rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.recap-season__champ .recap-winners {
+  margin-top: 10px;
+}
+
+.recap-season__value {
+  margin: 10px 0 0;
+  color: var(--cream);
+  font-family: var(--display);
+  font-weight: 600;
+  font-size: clamp(1.05rem, 2vw, 1.3rem);
+  line-height: 1.2;
+}
+
+.recap-season__note {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  line-height: 1.5;
+}
+
+.recap-season__tables {
+  display: grid;
+  gap: clamp(14px, 2.4vw, 22px);
+  align-items: start;
+}
+
+.recap-season__episodes {
+  display: grid;
+  gap: clamp(14px, 2.4vw, 22px);
+  margin-top: 12px;
+}
+
+.recap-season__episode {
+  overflow: hidden;
+}
+
+.recap-season__episode-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 14px;
+}
+
+.recap-season__episode-head h3 {
+  margin: 0;
+}
+
+.recap-season__episodes-table a {
+  color: var(--cream);
+  text-decoration: none;
+}
+
+.recap-season__episodes-table a:hover {
+  color: var(--paper);
+  text-decoration: underline;
+}
+
+.recap-season__episodes-table th:nth-child(n + 3),
+.recap-season__episodes-table td:nth-child(n + 3) {
+  text-align: left;
+}
+
+@media (min-width: 760px) {
+  .recap-season__champ-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 960px) {
+  .recap-season__tables {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 /* ---------- admin: backups, data, toasts ---------- */
@@ -5200,6 +5317,19 @@ input[type="file"]::file-selector-button:hover {
   .recap-section,
   .recap-scorecard,
   .recap-grid {
+    break-inside: avoid;
+  }
+
+  .recap-season__title,
+  .recap-season__label,
+  .recap-season__value,
+  .recap-season__note {
+    color: #111 !important;
+  }
+
+  .recap-season__champ {
+    background: #fff !important;
+    border-color: #999 !important;
     break-inside: avoid;
   }
 }
