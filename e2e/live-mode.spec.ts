@@ -4,7 +4,9 @@ import {
   createPerson,
   createTeam,
   createEpisode,
+  createTask,
   replaceEpisodeScores,
+  replaceTaskScores,
 } from './support';
 
 test.describe('live mode', () => {
@@ -13,10 +15,15 @@ test.describe('live mode', () => {
     const bob = await createPerson(admin, 'Live Bob E2E');
     const team = await createTeam(admin, 'Live Team E2E', [alice.id, bob.id]);
     const episode = await createEpisode(admin, 'Live Episode E2E', 1, '2026-04-01');
+    const task = await createTask(admin, episode.id, 'Live Task E2E');
     await replaceEpisodeScores(admin, episode.id, [
       { personId: alice.id, points: 5 },
       { personId: bob.id, points: 2 },
       { teamId: team.id, points: 3 },
+    ]);
+    await replaceTaskScores(admin, task.id, [
+      { personId: alice.id, points: 4 },
+      { personId: bob.id, points: -1 },
     ]);
 
     let stateRequests = 0;
@@ -34,19 +41,21 @@ test.describe('live mode', () => {
     await expect(page.locator('#save-scores')).toHaveCount(0);
     await expect(page.locator('a[href="/admin"]:visible')).toHaveCount(0);
 
-    // Team + individual standings.
+    // Team standings on the left.
     const teamRow = page.locator('#live-teams .live-row').filter({ hasText: 'Live Team E2E' });
     await expect(teamRow).toHaveCount(1);
-    // Direct 3 + Alice 5 + Bob 2.
-    await expect(teamRow.locator('.live-points')).toHaveText('10');
+    // Direct 3 + Alice (5 + 4) + Bob (2 - 1).
+    await expect(teamRow.locator('.live-points')).toHaveText('13');
 
-    const aliceRow = page.locator('#live-people .live-row').filter({ hasText: 'Live Alice E2E' });
-    const bobRow = page.locator('#live-people .live-row').filter({ hasText: 'Live Bob E2E' });
-    await expect(aliceRow).toHaveCount(1);
-    await expect(bobRow).toHaveCount(1);
-    // Alice 5 + team 3, Bob 2 + team 3.
-    await expect(aliceRow.locator('.live-points')).toHaveText('8');
-    await expect(bobRow.locator('.live-points')).toHaveText('5');
+    // Latest task scores on the right, newest first.
+    const scoreRows = page.locator('#live-scores .live-score');
+    await expect(scoreRows).toHaveCount(2);
+    const aliceScore = scoreRows.filter({ hasText: 'Live Alice E2E' });
+    const bobScore = scoreRows.filter({ hasText: 'Live Bob E2E' });
+    await expect(aliceScore).toContainText('Live Task E2E');
+    await expect(aliceScore.locator('.live-score__points')).toHaveText('4');
+    await expect(bobScore).toContainText('Live Task E2E');
+    await expect(bobScore.locator('.live-score__points')).toHaveText('-1');
 
     await expect(page.locator('#live-clock')).toHaveText(/^Updated \d{2}:\d{2}:\d{2}$/);
 
@@ -56,7 +65,7 @@ test.describe('live mode', () => {
       { personId: bob.id, points: 2 },
       { teamId: team.id, points: 3 },
     ]);
-    await expect(aliceRow.locator('.live-points')).toHaveText('12', { timeout: 15_000 });
+    await expect(teamRow.locator('.live-points')).toHaveText('17', { timeout: 15_000 });
 
     // The refresh really is a repeat request to /api/state.
     await expect.poll(() => stateRequests, { timeout: 15_000 }).toBeGreaterThanOrEqual(2);

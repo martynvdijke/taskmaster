@@ -2546,9 +2546,9 @@ function liveShell() {
           <h2 class="live-col__title" id="live-teams-title">Teams</h2>
           <ol class="live-list" id="live-teams"></ol>
         </section>
-        <section class="live-col" aria-labelledby="live-people-title">
-          <h2 class="live-col__title" id="live-people-title">Contestants</h2>
-          <ol class="live-list" id="live-people"></ol>
+        <section class="live-col" aria-labelledby="live-scores-title">
+          <h2 class="live-col__title" id="live-scores-title">Latest task scores</h2>
+          <ol class="live-scores" id="live-scores"></ol>
         </section>
       </div>
 
@@ -2572,15 +2572,6 @@ function liveEntries(state) {
     leader: scored && num(entry.rank) === 1 && num(entry.totalPoints) > 0
   }));
 
-  const people = state.leaderboard.individuals.map((entry) => ({
-    key: `person:${entry.personId}`,
-    rank: num(entry.rank),
-    name: entry.name || 'Unnamed contestant',
-    points: num(entry.points),
-    firsts: num(entry.firsts),
-    leader: scored && num(entry.rank) === 1 && num(entry.points) > 0
-  }));
-
   const markTies = (list) => {
     const counts = new Map();
     for (const row of list) counts.set(row.points, (counts.get(row.points) || 0) + 1);
@@ -2588,7 +2579,50 @@ function liveEntries(state) {
     return list;
   };
 
-  return { teams: markTies(teams), people: markTies(people) };
+  return { teams: markTies(teams) };
+}
+
+/* The last few task-level scores worth looking at: newest first, zero-point
+   scores dropped because they say nothing about the night. */
+function recentTaskScores(state, limit = 6) {
+  const taskIndex = new Map();
+  for (const episode of state.episodes) {
+    for (const task of episode.tasks || []) {
+      taskIndex.set(task.id, { task, episode });
+    }
+  }
+
+  const peopleById = new Map(state.people.map((person) => [person.id, person]));
+  const teamsById = new Map(state.teams.map((team) => [team.id, team]));
+  const order = new Map(sortedEpisodes(state).map((episode, index) => [episode.id, index]));
+
+  const rows = [];
+  for (const score of state.scores) {
+    if (score.taskId == null) continue;
+    const found = taskIndex.get(score.taskId);
+    if (!found) continue;
+    const points = num(score.points);
+    if (points === 0) continue;
+
+    const team = score.teamId != null ? teamsById.get(score.teamId) : null;
+    const person = score.personId != null ? peopleById.get(score.personId) : null;
+    const name = (team && team.name) || (person && person.name) ||
+      (team ? 'Unnamed team' : person ? 'Unnamed contestant' : 'Someone');
+
+    rows.push({
+      key: `score:${score.id}`,
+      id: score.id,
+      name,
+      taskTitle: found.task.title || 'Untitled task',
+      episodeNumber: num(found.episode.number),
+      order: order.has(found.episode.id) ? order.get(found.episode.id) : -1,
+      points,
+      negative: points < 0
+    });
+  }
+
+  rows.sort((a, b) => b.order - a.order || num(b.id) - num(a.id));
+  return rows.slice(0, limit).map(({ order: _order, ...entry }) => entry);
 }
 
 function liveRowMarkup(entry) {
@@ -2627,14 +2661,48 @@ function paintLiveRow(node, entry) {
   if (points) points.textContent = formatPoints(entry.points);
 }
 
+function liveScoreMarkup(entry) {
+  const classes = ['live-score'];
+  if (entry.negative) classes.push('is-negative');
+  return `<li class="${classes.join(' ')}" data-live-key="${esc(entry.key)}">
+    <span class="live-score__body">
+      <span class="live-score__who">${esc(entry.name)}</span>
+      <span class="live-score__task"><span class="live-score__ep">E${esc(entry.episodeNumber)}</span><span class="live-score__title">${esc(entry.taskTitle)}</span></span>
+    </span>
+    <span class="live-score__points">${formatPoints(entry.points)}</span>
+  </li>`;
+}
+
+function paintLiveScore(node, entry) {
+  const classes = ['live-score'];
+  if (entry.negative) classes.push('is-negative');
+  node.className = classes.join(' ');
+
+  const who = node.querySelector('.live-score__who');
+  if (who) who.textContent = entry.name;
+
+  const ep = node.querySelector('.live-score__ep');
+  if (ep) ep.textContent = `E${entry.episodeNumber}`;
+
+  const title = node.querySelector('.live-score__title');
+  if (title) title.textContent = entry.taskTitle;
+
+  const points = node.querySelector('.live-score__points');
+  if (points) points.textContent = formatPoints(entry.points);
+}
+
 /* Updates rows in place and animates them into their new order. Falls back to
    a plain rebuild when the cast changed, so nothing ever plays a broken
    transition. */
-function animateLiveList(host, entries) {
+function animateLiveList(host, entries, view = {}) {
   if (!host) return;
 
+  const markup = view.markup || liveRowMarkup;
+  const paint = view.paint || paintLiveRow;
+  const empty = view.empty || 'No scores on the board yet.';
+
   if (!entries.length) {
-    host.innerHTML = '<li class="live-empty">No scores on the board yet.</li>';
+    host.innerHTML = `<li class="live-empty">${esc(empty)}</li>`;
     return;
   }
 
@@ -2647,7 +2715,7 @@ function animateLiveList(host, entries) {
     entries.some((entry) => !existing.has(entry.key));
 
   if (rebuild) {
-    host.innerHTML = entries.map(liveRowMarkup).join('');
+    host.innerHTML = entries.map(markup).join('');
     return;
   }
 
@@ -2659,7 +2727,7 @@ function animateLiveList(host, entries) {
 
   for (const entry of entries) {
     const node = existing.get(entry.key);
-    paintLiveRow(node, entry);
+    paint(node, entry);
     host.appendChild(node);
   }
 
@@ -2704,7 +2772,11 @@ function updateLive(state) {
 
   const entries = liveEntries(state);
   animateLiveList(document.getElementById('live-teams'), entries.teams);
-  animateLiveList(document.getElementById('live-people'), entries.people);
+  animateLiveList(document.getElementById('live-scores'), recentTaskScores(state), {
+    markup: liveScoreMarkup,
+    paint: paintLiveScore,
+    empty: 'No task scores yet.'
+  });
 }
 
 function setLiveStatus(ok, at) {
