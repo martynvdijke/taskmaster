@@ -1,3 +1,10 @@
+## [1.9.2](https://github.com/martynvdijke/taskmaster/compare/v1.9.1...v1.9.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* **deps:** update all non-major dependencies ([#3](https://github.com/martynvdijke/taskmaster/issues/3)) ([a9b5992](https://github.com/martynvdijke/taskmaster/commit/a9b5992103ab9b77d343e0adb966d874bd9edbe3))
+
 ## [1.9.1](https://github.com/martynvdijke/taskmaster/compare/v1.9.0...v1.9.1) (2026-11-29)
 
 # [1.9.0](https://github.com/martynvdijke/taskmaster/compare/v1.8.0...v1.9.0) (2026-11-29)
