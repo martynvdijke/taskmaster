@@ -1,3 +1,10 @@
+## [1.9.4](https://github.com/martynvdijke/taskmaster/compare/v1.9.3...v1.9.4) (2026-12-01)
+
+
+### Bug Fixes
+
+* **deps:** update module modernc.org/sqlite to v1.64.0 ([f85de64](https://github.com/martynvdijke/taskmaster/commit/f85de64c43856742cb8cec3ed43a12616f4ef296))
+
 ## [1.9.3](https://github.com/martynvdijke/taskmaster/compare/v1.9.2...v1.9.3) (2026-11-30)
 
 ## [1.9.2](https://github.com/martynvdijke/taskmaster/compare/v1.9.1...v1.9.2) (2026-11-30)
