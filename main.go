@@ -23,7 +23,7 @@ import (
 var webAssets embed.FS
 
 // Version is bumped by semantic-release.
-var Version = "1.9.4"
+var Version = "1.9.5"
 
 // defaultAddr derives the listen address from PORT (default 8080).
 // An explicit -addr flag overrides this.
