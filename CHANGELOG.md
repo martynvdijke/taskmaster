@@ -1,3 +1,5 @@
+## [1.9.9](https://github.com/martynvdijke/taskmaster/compare/v1.9.8...v1.9.9) (2026-12-14)
+
 ## [1.9.8](https://github.com/martynvdijke/taskmaster/compare/v1.9.7...v1.9.8) (2026-12-11)
 
 ## [1.9.7](https://github.com/martynvdijke/taskmaster/compare/v1.9.6...v1.9.7) (2026-12-08)
