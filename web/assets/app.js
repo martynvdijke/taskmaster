@@ -1760,8 +1760,7 @@ function bindBreakdown() {
   if (!select) return;
 
   select.addEventListener('change', () => {
-    pageState.selectedEpisodeId = Number(select.value);
-    renderBreakdown(pageState.data);
+    selectEpisode(Number(select.value), { push: true });
   });
 
   const previous = document.getElementById('ep-prev');
@@ -1770,10 +1769,7 @@ function bindBreakdown() {
     const episodes = sortedEpisodes(pageState.data);
     const index = episodes.findIndex((episode) => episode.id === pageState.selectedEpisodeId);
     const target = episodes[index + delta];
-    if (target) {
-      pageState.selectedEpisodeId = target.id;
-      renderBreakdown(pageState.data);
-    }
+    if (target) selectEpisode(target.id, { push: true });
   };
 
   if (previous) previous.addEventListener('click', () => step(-1));
@@ -2180,6 +2176,7 @@ async function loadState() {
 
   try {
     pageState.data = await fetchState();
+    if (pageState.mode === 'board') applyEpisodeFromLocation();
     if (pageState.mode === 'live') {
       startLive(pageState.data);
       setLiveStatus(true);
@@ -2281,6 +2278,7 @@ function onHistoryPop() {
   if (player) {
     overlayState.pushed = true;
     openProfile(num(player), { push: false, focus: false });
+    syncEpisodeFromLocation();
     return;
   }
 
@@ -2288,6 +2286,8 @@ function onHistoryPop() {
     overlayState.pushed = false;
     dialog.close();
   }
+
+  syncEpisodeFromLocation();
 }
 
 function openProfile(personId, options = {}) {
@@ -3445,6 +3445,67 @@ function bindRecapActions() {
   if (print) print.addEventListener('click', () => window.print());
 }
 
+/* ---------- episode deep links ---------- */
+
+function episodeIdFromLocation() {
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get('episode');
+  if (raw != null && /^[1-9]\d*$/.test(raw)) return num(raw);
+  const hash = String(window.location.hash || '').match(/^#episode-([1-9]\d*)$/);
+  return hash ? num(hash[1]) : null;
+}
+
+function writeEpisodeToLocation(id, options = {}) {
+  if (pageState.mode !== 'board') return;
+  let url;
+  try {
+    url = new URL(window.location.href);
+  } catch (error) {
+    return;
+  }
+  if (id != null) url.searchParams.set('episode', String(id));
+  else url.searchParams.delete('episode');
+  if (/^#episode-\d+$/.test(url.hash)) url.hash = '';
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (next === current) return;
+  if (options.push) window.history.pushState({ episode: id }, '', url);
+  else window.history.replaceState(window.history.state, '', url);
+}
+
+function applyEpisodeFromLocation() {
+  if (pageState.mode !== 'board' || !pageState.data) return;
+  const id = episodeIdFromLocation();
+  if (id == null) return;
+  if (!sortedEpisodes(pageState.data).some((episode) => episode.id === id)) return;
+  pageState.selectedEpisodeId = id;
+  pageState.breakdownView = 'episode';
+}
+
+function selectEpisode(id, options = {}) {
+  if (!pageState.data) return;
+  const exists = sortedEpisodes(pageState.data).some((episode) => episode.id === id);
+  if (!exists) return;
+  pageState.selectedEpisodeId = id;
+  writeEpisodeToLocation(id, options);
+  renderBreakdown(pageState.data);
+}
+
+function syncEpisodeFromLocation() {
+  if (pageState.mode !== 'board' || !pageState.data) return;
+  const id = episodeIdFromLocation();
+  if (id == null) return;
+  if (!sortedEpisodes(pageState.data).some((episode) => episode.id === id)) return;
+  if (pageState.selectedEpisodeId === id && pageState.breakdownView === 'episode') return;
+  pageState.selectedEpisodeId = id;
+  pageState.breakdownView = 'episode';
+  const host = document.getElementById('breakdown-host');
+  if (!host) return;
+  host.innerHTML = renderBreakdownSection(pageState.data);
+  bindBreakdown();
+  renderBreakdown(pageState.data);
+}
+
 /* ---------- footer version ---------- */
 
 async function loadVersion() {
@@ -3475,6 +3536,7 @@ function resolveMode() {
   const params = new URLSearchParams(window.location.search);
   if (params.get('view') === 'live') return 'live';
   if (params.get('recap')) return 'recap';
+  if (params.get('episode') || /^#episode-\d+$/.test(window.location.hash)) return 'board';
   return 'board';
 }
 
@@ -3495,6 +3557,7 @@ async function boot() {
     const player = new URLSearchParams(window.location.search).get('player');
     if (player) openProfile(num(player), { push: false, focus: false });
     window.addEventListener('popstate', onHistoryPop);
+    window.addEventListener('hashchange', syncEpisodeFromLocation);
   }
 
   loadVersion();

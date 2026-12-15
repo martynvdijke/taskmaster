@@ -688,6 +688,132 @@ func TestScoreValidationRules(t *testing.T) {
 	}
 }
 
+func TestUpdateEpisodePatch(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+	ep := e.createEpisode(1, "Before")
+
+	status, data, _ := e.request("PATCH", fmt.Sprintf("/api/admin/episodes/%d", ep), map[string]any{
+		"number":   2,
+		"name":     "  After  ",
+		"playedOn": "2026-03-04",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("patch episode = %d, want 200 (%s)", status, data)
+	}
+	got := decodeBody[store.Episode](t, data)
+	if got.Number != 2 || got.Name != "After" || got.PlayedOn == nil || *got.PlayedOn != "2026-03-04" {
+		t.Fatalf("patched episode = %+v, want number 2, name After, playedOn 2026-03-04", got)
+	}
+
+	// Explicit null clears the date while leaving other fields alone.
+	status, data, _ = e.request("PATCH", fmt.Sprintf("/api/admin/episodes/%d", ep), map[string]any{"playedOn": nil})
+	if status != http.StatusOK {
+		t.Fatalf("clear episode date = %d, want 200 (%s)", status, data)
+	}
+	got = decodeBody[store.Episode](t, data)
+	if got.PlayedOn != nil || got.Number != 2 || got.Name != "After" {
+		t.Fatalf("episode after date clear = %+v, want nil date and unchanged fields", got)
+	}
+
+	status, data, _ = e.request("PATCH", fmt.Sprintf("/api/admin/episodes/%d", ep), map[string]any{"name": " "})
+	if status != http.StatusBadRequest {
+		t.Errorf("blank episode name = %d, want 400 (%s)", status, data)
+	}
+	status, _, _ = e.request("PATCH", "/api/admin/episodes/999", map[string]any{"name": "Missing"})
+	if status != http.StatusNotFound {
+		t.Errorf("missing episode patch = %d, want 404", status)
+	}
+}
+
+func TestDuplicateScoreValidation(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+	alice := e.createPerson("Alice")
+	ep := e.createEpisode(1, "One")
+	task := e.createTask(ep, "Task")
+
+	// Identical entries in one append batch are rejected atomically.
+	status, data, _ := e.request("POST", "/api/admin/scores", map[string]any{
+		"entries": []map[string]any{personEntry(ep, alice, 5), personEntry(ep, alice, 5)},
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("duplicate append = %d, want 400 (%s)", status, data)
+	}
+	if got := decodeBody[map[string]string](t, data); got["error"] != "duplicate score entry" {
+		t.Errorf("duplicate append error = %q, want duplicate score entry", got["error"])
+	}
+	if st := e.state(); len(st.Scores) != 0 {
+		t.Fatalf("rejected duplicate append wrote %d scores", len(st.Scores))
+	}
+
+	// Replace payloads cannot name the same task+subject twice, even with
+	// different points.
+	duplicate := []map[string]any{
+		{"episodeId": ep, "taskId": task, "personId": alice, "teamId": nil, "points": 5},
+		{"episodeId": ep, "taskId": task, "personId": alice, "teamId": nil, "points": 3},
+	}
+	status, data, _ = e.request("POST", "/api/admin/scores/replace-episode", map[string]any{
+		"episodeId": ep,
+		"entries":   duplicate,
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("duplicate replace episode = %d, want 400 (%s)", status, data)
+	}
+	if got := decodeBody[map[string]string](t, data); got["error"] != "duplicate score for the same task and subject" {
+		t.Errorf("duplicate replace error = %q", got["error"])
+	}
+
+	status, data, _ = e.request("PUT", fmt.Sprintf("/api/admin/tasks/%d/scores", task), map[string]any{
+		"entries": []map[string]any{
+			{"personId": alice, "points": 5},
+			{"personId": alice, "points": 3},
+		},
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("duplicate replace task = %d, want 400 (%s)", status, data)
+	}
+	if st := e.state(); len(st.Scores) != 0 {
+		t.Fatalf("rejected duplicate replaces wrote %d scores", len(st.Scores))
+	}
+}
+
+func TestCSVImportSkipsDuplicateRows(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+	alice := e.createPerson("Alice")
+	e.createEpisode(1, "One")
+
+	csvBody := "person,episode,points\n" +
+		"Alice,1,5\n" +
+		"Alice,1,5\n" +
+		"Alice,1,7\n"
+	status, data, _ := e.request("POST", "/api/admin/scores/import", map[string]string{"csv": csvBody})
+	if status != http.StatusOK {
+		t.Fatalf("import status = %d (%s)", status, data)
+	}
+	var result struct {
+		Created int `json:"created"`
+		Skipped []struct {
+			Line   int    `json:"line"`
+			Reason string `json:"reason"`
+		} `json:"skipped"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatalf("decode import result: %v (%s)", err, data)
+	}
+	if result.Created != 1 {
+		t.Errorf("created = %d, want 1", result.Created)
+	}
+	if len(result.Skipped) != 2 || result.Skipped[0].Line != 3 || result.Skipped[1].Line != 4 {
+		t.Errorf("skipped = %+v, want lines 3 and 4", result.Skipped)
+	}
+	st := e.state()
+	if len(st.Scores) != 1 || st.Scores[0].PersonID == nil || *st.Scores[0].PersonID != alice || st.Scores[0].Points != 5 {
+		t.Errorf("scores after duplicate import = %+v, want one Alice score of 5", st.Scores)
+	}
+}
+
 func TestPagesAndAssets(t *testing.T) {
 	e := newEnv(t)
 

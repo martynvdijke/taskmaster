@@ -20,6 +20,7 @@ const A = {
   taskDrafts: new Map(),
   editingPersonId: null,
   editingTeamId: null,
+  editingEpisodeId: null,
   editTeamMembers: new Set(),
   photoVersion: 0,
   hasPasswordOverride: false,
@@ -584,6 +585,7 @@ function renderEpisodes() {
 
   list.innerHTML = sortedEpisodes(A.state).map((episode) => {
     const date = formatDate(episode.playedOn);
+    const editing = A.editingEpisodeId === episode.id;
     const tasks = episode.tasks.length
       ? episode.tasks.map((task) => `
           <li class="sub-item">
@@ -603,12 +605,40 @@ function renderEpisodes() {
           <span class="admin-item__title">${esc(episode.name || 'Untitled episode')}</span>
           <span class="admin-item__meta">${date ? esc(date) : 'No date'}</span>
           <span class="admin-item__actions">
+            <button type="button" class="btn btn--ghost btn--sm" data-action="edit-episode" data-id="${episode.id}"
+                    aria-expanded="${editing ? 'true' : 'false'}">
+              ${editing ? 'Editing…' : 'Edit'}
+            </button>
             <button type="button" class="row-remove" data-action="delete-episode" data-id="${episode.id}"
                     aria-label="Delete episode ${episode.number}${episode.name ? `: ${esc(episode.name)}` : ''}">
               <span aria-hidden="true">×</span>
             </button>
           </span>
         </div>
+        ${editing ? `
+          <form class="inline-edit" data-edit-episode="${episode.id}" novalidate>
+            <div class="form-grid">
+              <div class="field">
+                <label for="edit-episode-number-${episode.id}">Number</label>
+                <input id="edit-episode-number-${episode.id}" name="number" type="number" min="0" step="1"
+                       inputmode="numeric" required value="${esc(episode.number)}">
+              </div>
+              <div class="field">
+                <label for="edit-episode-date-${episode.id}">Played on <span class="muted">(optional)</span></label>
+                <input id="edit-episode-date-${episode.id}" name="playedOn" type="date" value="${esc(episode.playedOn || '')}">
+              </div>
+              <div class="field span-2">
+                <label for="edit-episode-name-${episode.id}">Episode name</label>
+                <input id="edit-episode-name-${episode.id}" name="name" type="text" maxlength="200" required
+                       value="${esc(episode.name || '')}">
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn--sm">Save episode</button>
+              <button type="button" class="btn btn--ghost btn--sm" data-action="cancel-episode-edit">Cancel</button>
+            </div>
+          </form>
+        ` : ''}
         <ul class="sub-list">
           ${tasks}
           <li>
@@ -1091,8 +1121,7 @@ function addDraftRow() {
   }
 
   const task = taskId != null ? episode.tasks.find((entry) => entry.id === taskId) : null;
-
-  A.draft.push({
+  const next = {
     key: ++A.draftSeq,
     episodeId: episode.id,
     taskId,
@@ -1102,7 +1131,21 @@ function addDraftRow() {
     subjectType: A.subjectType,
     subjectName: subject.name || 'Unnamed',
     taskTitle: task ? task.title : null
-  });
+  };
+
+  const duplicateIndex = A.draft.findIndex((row) =>
+    row.episodeId === next.episodeId &&
+    row.taskId === next.taskId &&
+    row.personId === next.personId &&
+    row.teamId === next.teamId
+  );
+  if (duplicateIndex >= 0) {
+    next.key = A.draft[duplicateIndex].key;
+    A.draft[duplicateIndex] = next;
+    toast('Updated the staged score for this task and subject instead of adding a duplicate.', 'info');
+  } else {
+    A.draft.push(next);
+  }
 
   renderDraft();
   updateControls();
@@ -1127,7 +1170,7 @@ async function saveEpisodeScores() {
   ].filter(Boolean).join(' and ');
   const confirmed = await confirmAction({
     title: `Replace staged scores for Episode ${episode.number}?`,
-    message: `This replaces the scores for ${scopes} in ${episodeLabel(episode)} and writes ${count} staged ${count === 1 ? 'score' : 'scores'}. Every other task in the episode keeps its scores. It cannot be undone.`,
+    message: `This replaces the scores for ${scopes} in ${episodeLabel(episode)} and writes ${count} staged ${count === 1 ? 'score' : 'scores'}. Each task and subject is written once — re-adding the same pair replaces the earlier staged points rather than doubling them. Every other task in the episode keeps its scores. It cannot be undone.`,
     confirmLabel: 'Replace scores'
   });
   if (!confirmed) return;
@@ -1221,6 +1264,60 @@ async function importCsv() {
     setBusy(button, false);
     updateControls();
   }
+}
+
+function loadCsvFile(file) {
+  if (!file) return;
+  setError('csv-error', '');
+
+  const name = String(file.name || '').toLowerCase();
+  const type = String(file.type || '').toLowerCase();
+  if (!name.endsWith('.csv') && type !== 'text/csv' && type !== 'application/vnd.ms-excel') {
+    setError('csv-error', 'Choose a .csv file.');
+    return;
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    setError('csv-error', 'That CSV file is larger than 2 MB.');
+    return;
+  }
+
+  const input = $('csv-input');
+  if (!input) return;
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    input.value = String(reader.result || '');
+    A.csvResult = null;
+    renderCsvResult(null);
+    setError('csv-error', '');
+    toast(`${file.name || 'CSV file'} loaded into the preview box. Nothing imported yet.`, 'info');
+    input.focus();
+  };
+  reader.onerror = () => {
+    setError('csv-error', 'That file could not be read.');
+  };
+  reader.readAsText(file);
+}
+
+function bindCsvDropZone(node) {
+  if (!node) return;
+
+  const highlight = (event) => {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    node.classList.add('is-dragover');
+  };
+  const clearHighlight = () => node.classList.remove('is-dragover');
+
+  node.addEventListener('dragenter', highlight);
+  node.addEventListener('dragover', highlight);
+  node.addEventListener('dragleave', clearHighlight);
+  node.addEventListener('drop', (event) => {
+    event.preventDefault();
+    clearHighlight();
+    const files = event.dataTransfer && event.dataTransfer.files;
+    if (files && files.length) loadCsvFile(files[0]);
+  });
 }
 
 async function insertCsvExample() {
@@ -1341,6 +1438,62 @@ async function addTask(form) {
   }
 }
 
+function beginEpisodeEdit(id) {
+  A.editingEpisodeId = A.editingEpisodeId === id ? null : id;
+  renderEpisodes();
+  if (A.editingEpisodeId) {
+    requestAnimationFrame(() => {
+      const input = $(`edit-episode-name-${id}`);
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
+  }
+}
+
+function cancelEpisodeEdit() {
+  A.editingEpisodeId = null;
+  renderEpisodes();
+}
+
+async function saveEpisodeEdit(form, id) {
+  const numberInput = form.querySelector('input[name="number"]');
+  const nameInput = form.querySelector('input[name="name"]');
+  const dateInput = form.querySelector('input[name="playedOn"]');
+  const rawNumber = numberInput ? numberInput.value.trim() : '';
+  const name = nameInput ? nameInput.value.trim() : '';
+  const playedOn = dateInput && dateInput.value ? dateInput.value : null;
+
+  const number = Number(rawNumber);
+  if (rawNumber === '' || !Number.isInteger(number) || number < 0) {
+    toast('Episode number must be a whole number, 0 or higher.', 'error');
+    if (numberInput) numberInput.focus();
+    return;
+  }
+  if (!name) {
+    toast('Give the episode a name.', 'error');
+    if (nameInput) nameInput.focus();
+    return;
+  }
+
+  const button = form.querySelector('button[type="submit"]');
+  setBusy(button, true);
+  try {
+    await adminRequest(`/api/admin/episodes/${id}`, {
+      method: 'PATCH',
+      body: { number, name, playedOn }
+    });
+    A.editingEpisodeId = null;
+    toast('Episode updated.', 'success');
+    await refreshAfterMutation('Episode update');
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    setBusy(button, false);
+  }
+}
+
 async function deleteEpisode(id, button) {
   const episode = findEpisode(id);
   const label = episodeLabel(episode);
@@ -1365,6 +1518,7 @@ async function deleteEpisode(id, button) {
       A.selectedTaskId = null;
     }
     if (A.ledgerEpisodeId === id) A.ledgerEpisodeId = null;
+    if (A.editingEpisodeId === id) A.editingEpisodeId = null;
     toast('Episode deleted.', 'success');
     await refreshAfterMutation('Episode deletion');
   } catch (error) {
@@ -2642,6 +2796,16 @@ function bindEvents() {
     csvForm.addEventListener('input', () => setError('csv-error', ''));
   }
   if ($('csv-example')) $('csv-example').addEventListener('click', insertCsvExample);
+  if ($('csv-file')) {
+    $('csv-file').addEventListener('change', (event) => {
+      const input = event.target;
+      const file = input.files && input.files[0];
+      loadCsvFile(file);
+      input.value = '';
+    });
+  }
+  bindCsvDropZone($('csv-drop'));
+  bindCsvDropZone($('csv-input'));
 
   const episodeForm = $('episode-form');
   if (episodeForm) {
@@ -2677,14 +2841,24 @@ function bindEvents() {
       const button = event.target.closest('[data-action]');
       if (!button) return;
       const id = Number(button.dataset.id);
-      if (button.dataset.action === 'delete-episode') deleteEpisode(id, button);
-      else if (button.dataset.action === 'delete-task') deleteTask(id, button);
+      const action = button.dataset.action;
+      if (action === 'delete-episode') deleteEpisode(id, button);
+      else if (action === 'edit-episode') beginEpisodeEdit(id);
+      else if (action === 'cancel-episode-edit') cancelEpisodeEdit();
+      else if (action === 'delete-task') deleteTask(id, button);
     });
     episodeList.addEventListener('submit', (event) => {
-      const form = event.target.closest('form.task-add');
-      if (!form) return;
-      event.preventDefault();
-      addTask(form);
+      const taskForm = event.target.closest('form.task-add');
+      if (taskForm) {
+        event.preventDefault();
+        addTask(taskForm);
+        return;
+      }
+      const editForm = event.target.closest('form[data-edit-episode]');
+      if (editForm) {
+        event.preventDefault();
+        saveEpisodeEdit(editForm, Number(editForm.dataset.editEpisode));
+      }
     });
     episodeList.addEventListener('input', (event) => {
       const form = event.target.closest('form.task-add');

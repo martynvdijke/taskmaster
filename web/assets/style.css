@@ -5100,6 +5100,26 @@ html.is-modal {
   margin: 0;
 }
 
+.csv-drop {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.02);
+  transition: border-color 0.16s var(--ease), background 0.16s var(--ease);
+}
+
+.csv-drop .hint {
+  margin: 0;
+}
+
+.csv-drop.is-dragover,
+#csv-input.is-dragover {
+  border-color: var(--red);
+  background: var(--red-wash);
+}
+
 input[type="file"] {
   width: 100%;
   font-family: var(--mono);

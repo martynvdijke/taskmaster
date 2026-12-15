@@ -1073,6 +1073,63 @@ func validateScore(ctx context.Context, q queryExecer, in ScoreInput) error {
 	return nil
 }
 
+// scoreKey identifies the scope a score applies to within an episode: a task
+// (or nil for episode-level scores) and exactly one subject.
+type scoreKey struct {
+	episodeID int64
+	taskID    int64
+	personID  int64
+	teamID    int64
+}
+
+func scoreKeyOf(in ScoreInput) scoreKey {
+	key := scoreKey{episodeID: in.EpisodeID}
+	if in.TaskID != nil {
+		key.taskID = *in.TaskID
+	}
+	if in.PersonID != nil {
+		key.personID = *in.PersonID
+	}
+	if in.TeamID != nil {
+		key.teamID = *in.TeamID
+	}
+	return key
+}
+
+// validateUniqueScoreScopes rejects payloads that name the same
+// episode/task/subject scope more than once. Replacement payloads describe the
+// final rows for each scope, so two rows for one scope would silently
+// double-count.
+func validateUniqueScoreScopes(inputs []ScoreInput) error {
+	seen := make(map[scoreKey]bool, len(inputs))
+	for _, in := range inputs {
+		key := scoreKeyOf(in)
+		if seen[key] {
+			return invalid("duplicate score for the same task and subject")
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+// validateNoExactDuplicateEntries rejects identical entries repeated inside one
+// append batch. Distinct adjustments for the same scope remain valid.
+func validateNoExactDuplicateEntries(inputs []ScoreInput) error {
+	type exactKey struct {
+		scope  scoreKey
+		points int64
+	}
+	seen := make(map[exactKey]bool, len(inputs))
+	for _, in := range inputs {
+		key := exactKey{scope: scoreKeyOf(in), points: in.Points}
+		if seen[key] {
+			return invalid("duplicate score entry")
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
 func insertScores(ctx context.Context, q queryExecer, inputs []ScoreInput) (int, error) {
 	for _, in := range inputs {
 		if err := validateScore(ctx, q, in); err != nil {
@@ -1091,6 +1148,9 @@ func insertScores(ctx context.Context, q queryExecer, inputs []ScoreInput) (int,
 
 // CreateScores appends scores atomically.
 func (s *Store) CreateScores(ctx context.Context, inputs []ScoreInput) (int, error) {
+	if err := validateNoExactDuplicateEntries(inputs); err != nil {
+		return 0, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -1132,6 +1192,9 @@ func (s *Store) CreateScores(ctx context.Context, inputs []ScoreInput) (int, err
 // entries without a task replace the episode-level scope, and each referenced
 // task replaces only that task's scores. Scores for other tasks are preserved.
 func (s *Store) ReplaceEpisodeScores(ctx context.Context, episodeID int64, inputs []ScoreInput) (int, error) {
+	if err := validateUniqueScoreScopes(inputs); err != nil {
+		return 0, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -1222,6 +1285,9 @@ func (s *Store) ReplaceTaskScores(ctx context.Context, taskID int64, inputs []Sc
 		in.EpisodeID = episodeID
 		in.TaskID = &tid
 		scoped[i] = in
+	}
+	if err := validateUniqueScoreScopes(scoped); err != nil {
+		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM score WHERE task_id = ?`, taskID); err != nil {
 		return 0, err

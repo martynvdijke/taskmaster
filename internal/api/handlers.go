@@ -173,14 +173,14 @@ func (s *Server) handleUpdateEpisode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Number   *int64                `json:"number"`
-		Name     *string               `json:"name"`
-		PlayedOn *store.NullableString `json:"playedOn"`
+		Number   *int64               `json:"number"`
+		Name     *string              `json:"name"`
+		PlayedOn store.NullableString `json:"playedOn"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	ep, err := s.st.UpdateEpisode(r.Context(), id, body.Number, body.Name, body.PlayedOn)
+	ep, err := s.st.UpdateEpisode(r.Context(), id, body.Number, body.Name, &body.PlayedOn)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -484,6 +484,13 @@ func (s *Server) handleImportScores(w http.ResponseWriter, r *http.Request) {
 
 	skipped := []skippedLine{}
 	valid := []store.ScoreInput{}
+	type csvScoreKey struct {
+		episodeID int64
+		taskID    int64
+		personID  int64
+		teamID    int64
+	}
+	seenKeys := map[csvScoreKey]bool{}
 	for {
 		row, err := reader.Read()
 		if err == io.EOF {
@@ -575,6 +582,22 @@ func (s *Server) handleImportScores(w http.ResponseWriter, r *http.Request) {
 			skipped = append(skipped, skippedLine{Line: line, Reason: "invalid points"})
 			continue
 		}
+
+		key := csvScoreKey{episodeID: episodeID}
+		if taskID != nil {
+			key.taskID = *taskID
+		}
+		if personID != nil {
+			key.personID = *personID
+		}
+		if teamID != nil {
+			key.teamID = *teamID
+		}
+		if seenKeys[key] {
+			skipped = append(skipped, skippedLine{Line: line, Reason: "duplicate score for the same task and subject"})
+			continue
+		}
+		seenKeys[key] = true
 
 		valid = append(valid, store.ScoreInput{
 			EpisodeID: episodeID,

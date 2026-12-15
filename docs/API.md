@@ -103,13 +103,16 @@ The whole app state in one payload. Shape:
 
 - `POST /api/admin/scores` `{"entries":[{"episodeId":1,"taskId":null,"personId":1,"teamId":null,"points":5}]}` → 201 `{"created":1}`
   Appends. Validation error → 400 `{"error":"..."}` with no partial writes.
+  Identical entries repeated in one batch are rejected (`duplicate score entry`); distinct adjustments for the same subject/task remain additive.
 - `POST /api/admin/scores/replace-episode` `{"episodeId":1,"entries":[...]}` → 200 `{"created":N}`
   Atomically deletes all scores for that episode and inserts the given entries.
   This is the "upload the score" path for one episode.
+  Each episode/task/subject scope may appear at most once per payload; duplicates → 400 `{"error":"duplicate score for the same task and subject"}`.
 - `POST /api/admin/scores/import` `{"csv":"label,episode,points\nAlice,1,5"}` → 200 `{"created":N,"skipped":[{"line":3,"reason":"unknown person"}]}`
   CSV header row required, columns case-insensitive; recognised: `episode|episode number|episode name`,
   `task|task title` (optional), `person|person name|contestant` **or** `team|team name`,
   `points|score`. Invalid lines are skipped and reported; valid lines are inserted.
+  A later row repeating the same episode/task/subject scope is skipped as a duplicate.
 - `DELETE /api/admin/scores/{id}` → 204
 
 ## Errors
