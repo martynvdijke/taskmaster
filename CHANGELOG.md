@@ -1,3 +1,10 @@
+# [1.10.0](https://github.com/martynvdijke/taskmaster/compare/v1.9.9...v1.10.0) (2026-12-15)
+
+
+### Features
+
+* **ui:** add episode editing, deep links and CSV import ([36977ab](https://github.com/martynvdijke/taskmaster/commit/36977ab0eacf895c004d316c5c28647c34dc1920))
+
 ## [1.9.9](https://github.com/martynvdijke/taskmaster/compare/v1.9.8...v1.9.9) (2026-12-14)
 
 ## [1.9.8](https://github.com/martynvdijke/taskmaster/compare/v1.9.7...v1.9.8) (2026-12-11)
