@@ -64,6 +64,7 @@ container healthcheck probes `http://localhost:6270/healthz`; use
 | `TM_DB` | `./taskmaster.db` | SQLite database path. In Docker the compose file sets `/data/taskmaster.db`. Wins over `DATABASE_PATH` when both are set. |
 | `DATABASE_PATH` | – | Alias for `TM_DB` (homelab env-file shape); used only when `TM_DB` is unset. |
 | `TM_ADMIN_PASSWORD` | `changeme` | Admin password. The default is insecure; the server logs a loud warning at startup when it is used. |
+| `TASKMASTER_MCP_TOKEN` | – | Bearer secret for the read-only MCP server at `POST /api/mcp`. Empty (default) disables the endpoint (every request gets 401). |
 
 `-addr` and `-db` flags remain available as explicit overrides and win over the
 environment.
@@ -121,6 +122,71 @@ Read the whole state (public):
 curl -sS http://localhost:8080/api/state | jq .
 ```
 
+## MCP Server
+
+Taskmaster exposes a read-only [Model Context Protocol](https://modelcontextprotocol.io/)
+server over Streamable HTTP at `POST /api/mcp`. It is meant for operators and
+local agents: access is granted by a single bearer secret, `TASKMASTER_MCP_TOKEN`,
+compared in constant time. The route is deliberately outside cookie auth and
+CSRF handling — a browser session cookie is never accepted, no cookie is ever
+set, and the admin password, password override, session signing key and
+`admin_settings` table are never exposed. When `TASKMASTER_MCP_TOKEN` is empty
+the endpoint is disabled and answers every request with `401`.
+
+Requests are JSON-RPC 2.0 over `POST` only (other methods get `405` with
+`Allow: POST`); batch requests and bodies over 4 MiB are rejected. Tools are
+read-only, list tools clamp `limit` to 500 (default 100), and every response
+sets `Cache-Control: no-store` plus the negotiated `MCP-Protocol-Version`
+(`2024-11-05`, `2025-03-26`, `2025-06-18`, or `2025-11-25`, falling back to
+`2025-11-25`). Supported lifecycle methods are `initialize`, `ping`,
+`tools/list`, `tools/call` and `notifications/*`.
+
+Available tools:
+
+| Tool | Description |
+|---|---|
+| `get_state` | Complete public state (same payload as `GET /api/state`) |
+| `get_rankings` | Individual and team leaderboards plus cumulative per-episode series |
+| `list_episodes` | Episodes with tasks; optional `number` filter and `limit` |
+| `list_tasks` | Tasks with episode context; filters `episode_id`, `episode_number`, `search`, `limit` |
+| `list_people` | People with optional `search` and `limit` |
+| `list_teams` | Teams with member ids, optional `search` and `limit` |
+
+Example request:
+
+```sh
+curl -sS -X POST https://taskmaster.vandijke.xyz/api/mcp \
+  -H "Authorization: Bearer $TASKMASTER_MCP_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call",
+       "params":{"name":"get_rankings","arguments":{}}}'
+```
+
+Example OpenCode remote MCP configuration:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "taskmaster": {
+        "type": "remote",
+        "url": "https://taskmaster.vandijke.xyz/api/mcp",
+        "headers": {
+          "Authorization": "Bearer {env:TASKMASTER_MCP_TOKEN}"
+        },
+        "oauth": false,
+        "disabled": false,
+        "codemode": false
+      }
+    }
+  }
+}
+```
+
+Export `TASKMASTER_MCP_TOKEN` in the environment that launches OpenCode (and
+set the same value on the server). The token is a shared operator secret, not
+an admin credential; rotate it by restarting the server with a new value.
+
 ## Deviations
 
 Auth is deliberately simpler than the house bcrypt + database-session setup:
@@ -141,6 +207,8 @@ or stored sessions; rotate `TM_ADMIN_PASSWORD` to invalidate every cookie.
 │       ├── server.go        # Router, JSON helpers, page/asset serving
 │       ├── handlers.go      # State, admin CRUD and score handlers, CSV import
 │       ├── auth.go          # HMAC session cookie, middleware, login limiter
+│       ├── mcp.go           # Read-only MCP server (Streamable HTTP, bearer token)
+│       ├── mcp_test.go      # MCP protocol, auth and tool tests
 │       └── api_test.go      # HTTP-level tests
 ├── web/                     # Embedded static dashboard (served read-only)
 ├── Taskfile.yml             # build / run / dev / test / lint / docker-build
