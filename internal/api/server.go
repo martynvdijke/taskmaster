@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ type Server struct {
 	st       *store.Store
 	password string
 	key      []byte
+	mcpToken string
 	web      fs.FS
 	mux      *http.ServeMux
 	limiter  *loginLimiter
@@ -39,6 +41,7 @@ func New(st *store.Store, password string, web fs.FS) *Server {
 		st:       st,
 		password: password,
 		key:      sessionKey(password),
+		mcpToken: os.Getenv("TASKMASTER_MCP_TOKEN"),
 		web:      web,
 		mux:      http.NewServeMux(),
 		limiter:  newLoginLimiter(),
@@ -57,6 +60,10 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/state", s.handleState)
 	m.HandleFunc("GET /api/version", s.handleVersion)
 	m.HandleFunc("GET /api/photos/{kind}/{id}", s.handleGetPhoto)
+
+	// Read-only MCP server (Streamable HTTP, JSON-RPC 2.0). Protected by the
+	// TASKMASTER_MCP_TOKEN bearer secret only, outside the cookie auth/CSRF paths.
+	m.Handle("/api/mcp", s.requireMCPToken(http.HandlerFunc(s.handleMCP)))
 
 	// Public auth endpoints (session is always answerable, login is the entry).
 	m.HandleFunc("POST /api/admin/login", s.handleLogin)

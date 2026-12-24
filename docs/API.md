@@ -120,6 +120,32 @@ The whole app state in one payload. Shape:
 - `{"error":"human readable message"}`. 400 validation, 401 auth, 404 not found, 409 conflict/duplicate, 429 rate limit, 500 internal.
 - All writes are transactional.
 
+## MCP server (read-only)
+
+`POST /api/mcp` is a read-only Model Context Protocol server over Streamable HTTP
+(JSON-RPC 2.0) for operators and local agents.
+
+- Auth: `Authorization: Bearer <TASKMASTER_MCP_TOKEN>` only, compared in constant
+  time. Session cookies are ignored and no cookie is ever set. If
+  `TASKMASTER_MCP_TOKEN` is empty the endpoint is disabled. Missing or invalid
+  credentials → 401 JSON-RPC error with `WWW-Authenticate: Bearer`.
+- Methods: `POST` only; anything else → 405 with `Allow: POST`.
+- Bodies over 4 MiB → 413. Malformed JSON → 400 `-32700`. Invalid JSON-RPC
+  version/method or batch requests → 400 `-32600`. JSON-RPC notifications (no
+  `id`) → 202 with empty body. Unknown method → `-32601`; unknown tool or
+  missing tool name → `-32602`; tool execution/argument errors → `result` with
+  `isError: true`.
+- Header `MCP-Protocol-Version` echoes the negotiated revision (`2024-11-05`,
+  `2025-03-26`, `2025-06-18`, `2025-11-25`; fallback `2025-11-25`) and responses
+  set `Cache-Control: no-store`.
+- Tools (all read-only, list tools accept `limit` 1..500, default 100, clamped):
+  `get_state`, `get_rankings`, `list_episodes`, `list_tasks` (filters
+  `episode_id`, `episode_number`, `search`), `list_people` (`search`),
+  `list_teams` (`search`). Results include both JSON text content and
+  `structuredContent`.
+- The admin password, password override, session cookie/key and admin settings
+  are never returned.
+
 ## Pages
 
 - `GET /` → `web/index.html` (public dashboard, works with empty data)
