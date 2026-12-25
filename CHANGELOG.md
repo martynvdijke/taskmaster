@@ -1,3 +1,10 @@
+# [1.12.0](https://github.com/martynvdijke/taskmaster/compare/v1.11.0...v1.12.0) (2026-12-25)
+
+
+### Features
+
+* **mcp:** add guarded write tools for scoreboard management ([#18](https://github.com/martynvdijke/taskmaster/issues/18)) ([70d19c0](https://github.com/martynvdijke/taskmaster/commit/70d19c0c3baaf7b1e52c1235d6491d8b314eb5f8))
+
 # [1.11.0](https://github.com/martynvdijke/taskmaster/compare/v1.10.2...v1.11.0) (2026-12-24)
 
 
