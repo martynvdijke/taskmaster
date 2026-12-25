@@ -44,7 +44,7 @@ type rpcResponse struct {
 
 var rpcNullID = json.RawMessage("null")
 
-// requireMCPToken guards the read-only MCP endpoint. It accepts only
+// requireMCPToken guards the MCP endpoint. It accepts only
 // "Authorization: Bearer <TASKMASTER_MCP_TOKEN>" and is disabled entirely when
 // the environment token is empty. Session cookies are deliberately ignored.
 func (s *Server) requireMCPToken(next http.Handler) http.Handler {
@@ -70,8 +70,8 @@ func (s *Server) requireMCPToken(next http.Handler) http.Handler {
 	})
 }
 
-// handleMCP serves the read-only Model Context Protocol server over Streamable
-// HTTP at POST /api/mcp. Only JSON-RPC 2.0 requests and notifications are
+// handleMCP serves the Model Context Protocol server over Streamable HTTP at
+// POST /api/mcp. Only JSON-RPC 2.0 requests and notifications are
 // accepted; batch requests are rejected.
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -201,7 +201,7 @@ func (s *Server) mcpDispatch(ctx context.Context, req rpcRequest) (any, *rpcErro
 				"name":    mcpServerName,
 				"version": mcpServerVersion,
 			},
-			"instructions": "Read-only access to the Taskmaster Points scoreboard: people, teams, episodes, tasks, scores, individual and team leaderboards and the cumulative per-episode series. Use get_state for the full public state, get_rankings for leaderboards, and list_episodes, list_tasks, list_people or list_teams to browse.",
+			"instructions": "Read and write access to the Taskmaster Points scoreboard: people, teams, episodes, tasks, scores, individual and team leaderboards and the cumulative per-episode series. Use get_state for the full public state, get_rankings for leaderboards, and list_episodes, list_tasks, list_people or list_teams to browse. Write tools mutate the same store as the admin UI with its normal validation and cascades (people, teams, episodes, task creation, scores, ranking tie-break); login, passwords, backups, undo, import/export, analytics and photo uploads are intentionally unavailable.",
 		}, nil
 
 	case "ping":
@@ -277,7 +277,7 @@ func mcpLimitSchema() map[string]any {
 }
 
 func mcpToolDefinitions() []map[string]any {
-	return []map[string]any{
+	defs := []map[string]any{
 		{
 			"name":        "get_state",
 			"description": "Get the complete public Taskmaster Points state: people, teams, episodes with tasks, scores, individual and team leaderboards, and the cumulative series and distributions. Same payload as GET /api/state.",
@@ -323,6 +323,7 @@ func mcpToolDefinitions() []map[string]any {
 			}),
 		},
 	}
+	return append(defs, mcpWriteToolDefinitions()...)
 }
 
 func mcpToolExists(name string) bool {
@@ -368,6 +369,38 @@ func (s *Server) mcpCallTool(ctx context.Context, name string, rawArgs json.RawM
 		return s.toolListPeople(ctx, rawArgs)
 	case "list_teams":
 		return s.toolListTeams(ctx, rawArgs)
+	case "create_person":
+		return s.toolCreatePerson(ctx, rawArgs)
+	case "update_person":
+		return s.toolUpdatePerson(ctx, rawArgs)
+	case "delete_person":
+		return s.toolDeletePerson(ctx, rawArgs)
+	case "create_team":
+		return s.toolCreateTeam(ctx, rawArgs)
+	case "update_team":
+		return s.toolUpdateTeam(ctx, rawArgs)
+	case "delete_team":
+		return s.toolDeleteTeam(ctx, rawArgs)
+	case "create_episode":
+		return s.toolCreateEpisode(ctx, rawArgs)
+	case "update_episode":
+		return s.toolUpdateEpisode(ctx, rawArgs)
+	case "delete_episode":
+		return s.toolDeleteEpisode(ctx, rawArgs)
+	case "create_task":
+		return s.toolCreateTask(ctx, rawArgs)
+	case "delete_task":
+		return s.toolDeleteTask(ctx, rawArgs)
+	case "create_scores":
+		return s.toolCreateScores(ctx, rawArgs)
+	case "replace_episode_scores":
+		return s.toolReplaceEpisodeScores(ctx, rawArgs)
+	case "replace_task_scores":
+		return s.toolReplaceTaskScores(ctx, rawArgs)
+	case "delete_score":
+		return s.toolDeleteScore(ctx, rawArgs)
+	case "set_ranking_tiebreak":
+		return s.toolSetRankingTiebreak(ctx, rawArgs)
 	default:
 		return nil, fmt.Errorf("unknown tool: %s", name)
 	}

@@ -64,7 +64,7 @@ container healthcheck probes `http://localhost:6270/healthz`; use
 | `TM_DB` | `./taskmaster.db` | SQLite database path. In Docker the compose file sets `/data/taskmaster.db`. Wins over `DATABASE_PATH` when both are set. |
 | `DATABASE_PATH` | – | Alias for `TM_DB` (homelab env-file shape); used only when `TM_DB` is unset. |
 | `TM_ADMIN_PASSWORD` | `changeme` | Admin password. The default is insecure; the server logs a loud warning at startup when it is used. |
-| `TASKMASTER_MCP_TOKEN` | – | Bearer secret for the read-only MCP server at `POST /api/mcp`. Empty (default) disables the endpoint (every request gets 401). |
+| `TASKMASTER_MCP_TOKEN` | – | Bearer secret for the read/write MCP server at `POST /api/mcp`. Empty (default) disables the endpoint (every request gets 401). |
 
 `-addr` and `-db` flags remain available as explicit overrides and win over the
 environment.
@@ -124,7 +124,7 @@ curl -sS http://localhost:8080/api/state | jq .
 
 ## MCP Server
 
-Taskmaster exposes a read-only [Model Context Protocol](https://modelcontextprotocol.io/)
+Taskmaster exposes a [Model Context Protocol](https://modelcontextprotocol.io/)
 server over Streamable HTTP at `POST /api/mcp`. It is meant for operators and
 local agents: access is granted by a single bearer secret, `TASKMASTER_MCP_TOKEN`,
 compared in constant time. The route is deliberately outside cookie auth and
@@ -134,12 +134,18 @@ set, and the admin password, password override, session signing key and
 the endpoint is disabled and answers every request with `401`.
 
 Requests are JSON-RPC 2.0 over `POST` only (other methods get `405` with
-`Allow: POST`); batch requests and bodies over 4 MiB are rejected. Tools are
-read-only, list tools clamp `limit` to 500 (default 100), and every response
-sets `Cache-Control: no-store` plus the negotiated `MCP-Protocol-Version`
-(`2024-11-05`, `2025-03-26`, `2025-06-18`, or `2025-11-25`, falling back to
-`2025-11-25`). Supported lifecycle methods are `initialize`, `ping`,
-`tools/list`, `tools/call` and `notifications/*`.
+`Allow: POST`); batch requests and bodies over 4 MiB are rejected. List tools
+clamp `limit` to 500 (default 100), write tools decode arguments strictly
+(unknown fields rejected), and every response sets `Cache-Control: no-store`
+plus the negotiated `MCP-Protocol-Version` (`2024-11-05`, `2025-03-26`,
+`2025-06-18`, or `2025-11-25`, falling back to `2025-11-25`). Supported
+lifecycle methods are `initialize`, `ping`, `tools/list`, `tools/call` and
+`notifications/*`.
+
+Write tools reuse the same store mutations as the admin REST API, so they keep
+its validation, cascading deletes, score replacement rules and undo journaling.
+They deliberately exclude login/password operations, backups, the undo API,
+import/export, Umami settings and photo uploads.
 
 Available tools:
 
@@ -151,6 +157,12 @@ Available tools:
 | `list_tasks` | Tasks with episode context; filters `episode_id`, `episode_number`, `search`, `limit` |
 | `list_people` | People with optional `search` and `limit` |
 | `list_teams` | Teams with member ids, optional `search` and `limit` |
+| `create_person`, `update_person`, `delete_person` | Manage people; delete cascades team memberships and scores |
+| `create_team`, `update_team`, `delete_team` | Manage teams and member ids; delete cascades memberships and team scores |
+| `create_episode`, `update_episode`, `delete_episode` | Manage episodes; `playedOn` is nullable/tri-state on update; delete cascades tasks and scores |
+| `create_task`, `delete_task` | Create tasks in an episode and delete tasks (cascading task scores) |
+| `create_scores`, `replace_episode_scores`, `replace_task_scores`, `delete_score` | Append, scope-replace or delete scores atomically with undo journaling |
+| `set_ranking_tiebreak` | Set leaderboard tie-break to `wins` or `name` |
 
 Example request:
 
@@ -207,7 +219,7 @@ or stored sessions; rotate `TM_ADMIN_PASSWORD` to invalidate every cookie.
 │       ├── server.go        # Router, JSON helpers, page/asset serving
 │       ├── handlers.go      # State, admin CRUD and score handlers, CSV import
 │       ├── auth.go          # HMAC session cookie, middleware, login limiter
-│       ├── mcp.go           # Read-only MCP server (Streamable HTTP, bearer token)
+│       ├── mcp.go           # MCP server (Streamable HTTP, bearer token, read + write tools)
 │       ├── mcp_test.go      # MCP protocol, auth and tool tests
 │       └── api_test.go      # HTTP-level tests
 ├── web/                     # Embedded static dashboard (served read-only)
