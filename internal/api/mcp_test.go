@@ -478,12 +478,29 @@ func TestMCPLifecycleAndToolsList(t *testing.T) {
 			t.Errorf("tool %s schema = %+v, want object with additionalProperties false", tool.Name, tool.InputSchema)
 		}
 	}
-	if len(list.Tools) != 6 {
-		t.Errorf("expected 6 tools, got %d", len(list.Tools))
+	allTools := []string{
+		"get_state", "get_rankings", "list_episodes", "list_tasks", "list_people", "list_teams",
+		"create_person", "update_person", "delete_person",
+		"create_team", "update_team", "delete_team",
+		"create_episode", "update_episode", "delete_episode",
+		"create_task", "delete_task",
+		"create_scores", "replace_episode_scores", "replace_task_scores", "delete_score",
+		"set_ranking_tiebreak",
 	}
-	for _, want := range []string{"get_state", "get_rankings", "list_episodes", "list_tasks", "list_people", "list_teams"} {
+	if len(list.Tools) != len(allTools) {
+		t.Errorf("expected %d tools, got %d", len(allTools), len(list.Tools))
+	}
+	for _, want := range allTools {
 		if !names[want] {
 			t.Errorf("tools/list missing %s", want)
+		}
+	}
+	for _, excluded := range []string{
+		"login", "change_password", "reset_password", "create_backup", "download_backup",
+		"undo", "import_data", "export_data", "update_umami", "upload_photo", "delete_photo",
+	} {
+		if names[excluded] {
+			t.Errorf("tools/list unexpectedly exposes %s", excluded)
 		}
 	}
 }
@@ -742,7 +759,15 @@ func TestMCPNeverExposesSecrets(t *testing.T) {
 	f := newMCPFixture(t)
 	c := f.loginCookie()
 
-	for _, tool := range []string{"get_state", "get_rankings", "list_episodes", "list_tasks", "list_people", "list_teams"} {
+	for _, tool := range []string{
+		"get_state", "get_rankings", "list_episodes", "list_tasks", "list_people", "list_teams",
+		"create_person", "update_person", "delete_person",
+		"create_team", "update_team", "delete_team",
+		"create_episode", "update_episode", "delete_episode",
+		"create_task", "delete_task",
+		"create_scores", "replace_episode_scores", "replace_task_scores", "delete_score",
+		"set_ranking_tiebreak",
+	} {
 		res := f.postJSON(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
@@ -772,4 +797,737 @@ func TestMCPNeverExposesSecrets(t *testing.T) {
 	if res.StatusCode != http.StatusUnauthorized {
 		t.Errorf("admin people without cookie: expected 401, got %d", res.StatusCode)
 	}
+}
+
+func callMCPToolOK(t *testing.T, f *mcpFixture, name string, args any) map[string]any {
+	t.Helper()
+	out, isErr, text := callMCPTool(t, f, name, args)
+	if isErr {
+		t.Fatalf("%s: unexpected tool error: %s", name, text)
+	}
+	return out
+}
+
+func callMCPToolErr(t *testing.T, f *mcpFixture, name string, args any, want string) string {
+	t.Helper()
+	_, isErr, text := callMCPTool(t, f, name, args)
+	if !isErr {
+		t.Fatalf("%s: expected tool error, got success", name)
+	}
+	if want != "" && !strings.Contains(text, want) {
+		t.Fatalf("%s: error %q does not contain %q", name, text, want)
+	}
+	return text
+}
+
+func (f *mcpFixture) stateSnapshot() map[string]any {
+	f.t.Helper()
+	return callMCPToolOK(f.t, f, "get_state", map[string]any{})
+}
+
+func (f *mcpFixture) scores() []store.Score {
+	f.t.Helper()
+	scores, err := f.st.ListScores(context.Background())
+	if err != nil {
+		f.t.Fatalf("list scores: %v", err)
+	}
+	return scores
+}
+
+func mcpInt64s(t *testing.T, v any) []int64 {
+	t.Helper()
+	arr, ok := v.([]any)
+	if !ok {
+		t.Fatalf("expected array, got %T", v)
+	}
+	out := make([]int64, 0, len(arr))
+	for _, item := range arr {
+		out = append(out, int64(mcpNum(item)))
+	}
+	return out
+}
+
+func TestMCPWriteAuthorization(t *testing.T) {
+	f := newMCPFixture(t)
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_person","arguments":{"name":"Mallory"}}}`
+
+	for _, tc := range []struct {
+		name   string
+		auth   string
+		cookie string
+	}{
+		{"missing bearer", "", ""},
+		{"wrong token", "Bearer wrong", ""},
+		{"empty bearer", "Bearer ", ""},
+		{"basic scheme", "Basic " + mcpTestToken, ""},
+		{"session cookie only", "", cookieName + "=" + f.loginCookie().Value},
+	} {
+		res := f.doRaw(http.MethodPost, tc.auth, tc.cookie, body)
+		if res.status != http.StatusUnauthorized {
+			t.Errorf("%s: expected 401, got %d: %s", tc.name, res.status, string(res.body))
+		}
+		if env := decodeMCPEnvelope(t, res); env.Error == nil || env.Error.Code != -32001 {
+			t.Errorf("%s: expected -32001, got %+v", tc.name, env.Error)
+		}
+	}
+	if got := len(mcpSlice(t, f.stateSnapshot()["people"])); got != 3 {
+		t.Fatalf("unauthorized write mutated people: count=%d, want 3", got)
+	}
+
+	// Authorized writes succeed even when a cookie is also present, set no
+	// cookie, and never echo credentials.
+	c := f.loginCookie()
+	res := f.doRaw(http.MethodPost, "Bearer "+mcpTestToken, cookieName+"="+c.Value, body)
+	if res.status != http.StatusOK {
+		t.Fatalf("authorized write: status %d: %s", res.status, string(res.body))
+	}
+	if len(res.header.Values("Set-Cookie")) != 0 {
+		t.Errorf("write response set a cookie: %v", res.header.Values("Set-Cookie"))
+	}
+	for _, secret := range []string{mcpAdminSecret, mcpTestToken, c.Value} {
+		if strings.Contains(string(res.body), secret) {
+			t.Errorf("write response leaks %q", secret)
+		}
+	}
+	if got := len(mcpSlice(t, f.stateSnapshot()["people"])); got != 4 {
+		t.Fatalf("authorized write people count=%d, want 4", got)
+	}
+
+	// Admin REST routes still require the cookie and ignore the bearer token.
+	req, err := http.NewRequest(http.MethodPost, f.srv.URL+"/api/admin/people",
+		strings.NewReader(`{"name":"CookieOnly"}`))
+	if err != nil {
+		t.Fatalf("new admin request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+mcpTestToken)
+	adminResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("admin post: %v", err)
+	}
+	adminResp.Body.Close()
+	if adminResp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("admin POST with bearer only: expected 401, got %d", adminResp.StatusCode)
+	}
+}
+
+func TestMCPWritePeople(t *testing.T) {
+	f := newMCPFixture(t)
+
+	// create_person success, trimming and optional email.
+	out := callMCPToolOK(t, f, "create_person", map[string]any{"name": "  Dana  ", "email": "dana@example.com"})
+	if mcpNum(out["id"]) <= 0 || out["name"] != "Dana" || out["email"] != "dana@example.com" {
+		t.Fatalf("create_person = %+v", out)
+	}
+	danaID := int64(mcpNum(out["id"]))
+
+	// create without email.
+	out = callMCPToolOK(t, f, "create_person", map[string]any{"name": "NoMail"})
+	if out["name"] != "NoMail" || out["email"] != "" {
+		t.Errorf("create_person without email = %+v", out)
+	}
+
+	// Validation and conflicts.
+	callMCPToolErr(t, f, "create_person", map[string]any{"name": ""}, "name is required")
+	callMCPToolErr(t, f, "create_person", map[string]any{"name": strings.Repeat("x", 101)}, "at most 100")
+	callMCPToolErr(t, f, "create_person", map[string]any{"name": "BadEmail", "email": "not-an-email"}, "email is invalid")
+	callMCPToolErr(t, f, "create_person", map[string]any{"name": "Dana"}, "already exists")
+	callMCPToolErr(t, f, "create_person", map[string]any{"name": "Extra", "unknown": true}, "unknown field")
+	callMCPToolErr(t, f, "create_person", map[string]any{}, "name is required")
+
+	// update_person replaces name and email (empty clears, matching REST).
+	out = callMCPToolOK(t, f, "update_person", map[string]any{"id": danaID, "name": "Dana Updated", "email": "new@example.com"})
+	if out["name"] != "Dana Updated" || out["email"] != "new@example.com" {
+		t.Errorf("update_person = %+v", out)
+	}
+	out = callMCPToolOK(t, f, "update_person", map[string]any{"id": danaID, "name": "Dana Only"})
+	if out["name"] != "Dana Only" || out["email"] != "" {
+		t.Errorf("update_person email clear = %+v", out)
+	}
+	callMCPToolErr(t, f, "update_person", map[string]any{"id": danaID, "name": "Bob"}, "already exists")
+	callMCPToolErr(t, f, "update_person", map[string]any{"id": 99999, "name": "Ghost"}, "not found")
+	callMCPToolErr(t, f, "update_person", map[string]any{"id": 0, "name": "Zero"}, "at least 1")
+	callMCPToolErr(t, f, "update_person", map[string]any{"id": danaID, "name": ""}, "name is required")
+	callMCPToolErr(t, f, "update_person", map[string]any{"id": "bad", "name": "X"}, "invalid tool arguments")
+	callMCPToolErr(t, f, "update_person", map[string]any{"id": danaID, "name": "X", "email": "bad"}, "email is invalid")
+
+	// delete_person validation and not found.
+	callMCPToolErr(t, f, "delete_person", map[string]any{"id": 0}, "at least 1")
+	callMCPToolErr(t, f, "delete_person", map[string]any{"id": 99999}, "not found")
+	callMCPToolErr(t, f, "delete_person", map[string]any{"id": danaID, "extra": 1}, "unknown field")
+
+	// delete_person cascades team membership and scores.
+	out = callMCPToolOK(t, f, "delete_person", map[string]any{"id": danaID})
+	if out["deleted"] != true || int64(mcpNum(out["id"])) != danaID {
+		t.Errorf("delete_person = %+v", out)
+	}
+	before := len(f.scores())
+	if before != 4 {
+		t.Fatalf("fixture score count = %d, want 4", before)
+	}
+	callMCPToolOK(t, f, "delete_person", map[string]any{"id": f.bob})
+	if got := len(f.scores()); got != 3 {
+		t.Errorf("after deleting Bob: scores=%d, want 3", got)
+	}
+	teams := mcpSlice(t, f.stateSnapshot()["teams"])
+	if len(teams) != 1 {
+		t.Fatalf("teams after deleting Bob = %+v", teams)
+	}
+	if ids := mcpInt64s(t, teams[0]["memberIds"]); len(ids) != 1 || ids[0] != f.alice {
+		t.Errorf("team memberIds after deleting Bob = %v, want [%d]", ids, f.alice)
+	}
+	callMCPToolOK(t, f, "delete_person", map[string]any{"id": f.charlie})
+	if got := len(f.scores()); got != 2 {
+		t.Errorf("after deleting Charlie: scores=%d, want 2", got)
+	}
+}
+
+func TestMCPWriteTeams(t *testing.T) {
+	f := newMCPFixture(t)
+
+	out := callMCPToolOK(t, f, "create_team", map[string]any{
+		"name":      "  The Blues  ",
+		"memberIds": []int64{f.bob, f.alice, f.bob},
+	})
+	if out["name"] != "The Blues" {
+		t.Errorf("create_team name = %v", out["name"])
+	}
+	teamID := int64(mcpNum(out["id"]))
+	if teamID <= 0 {
+		t.Fatalf("create_team id = %v", out["id"])
+	}
+	ids := mcpInt64s(t, out["memberIds"])
+	if len(ids) != 2 || ids[0] != f.alice || ids[1] != f.bob {
+		t.Errorf("create_team members = %v, want sorted unique [%d %d]", ids, f.alice, f.bob)
+	}
+
+	// Empty member list is valid and omitted memberIds yields empty members.
+	out = callMCPToolOK(t, f, "create_team", map[string]any{"name": "Solo"})
+	if got := mcpInt64s(t, out["memberIds"]); len(got) != 0 {
+		t.Errorf("create_team without members = %v, want empty", got)
+	}
+
+	callMCPToolErr(t, f, "create_team", map[string]any{"name": ""}, "name is required")
+	callMCPToolErr(t, f, "create_team", map[string]any{"name": "The Blues"}, "already exists")
+	callMCPToolErr(t, f, "create_team", map[string]any{"name": "Ghosts", "memberIds": []int64{99999}}, "person 99999 not found")
+	callMCPToolErr(t, f, "create_team", map[string]any{"name": "Extra", "extra": 1}, "unknown field")
+
+	// update_team: rename preserves members.
+	out = callMCPToolOK(t, f, "update_team", map[string]any{"id": teamID, "name": "Blue Crew"})
+	if out["name"] != "Blue Crew" {
+		t.Errorf("update_team name = %v", out["name"])
+	}
+	if got := mcpInt64s(t, out["memberIds"]); len(got) != 2 {
+		t.Errorf("update_team rename changed members: %v", got)
+	}
+	// Explicit null name leaves the name unchanged, memberIds [] clears members.
+	out = callMCPToolOK(t, f, "update_team", map[string]any{"id": teamID, "name": nil, "memberIds": []int64{}})
+	if out["name"] != "Blue Crew" {
+		t.Errorf("update_team null name = %v, want Blue Crew", out["name"])
+	}
+	if got := mcpInt64s(t, out["memberIds"]); len(got) != 0 {
+		t.Errorf("update_team clear members = %v, want empty", got)
+	}
+	// Replace members.
+	out = callMCPToolOK(t, f, "update_team", map[string]any{"id": teamID, "memberIds": []int64{f.charlie}})
+	if got := mcpInt64s(t, out["memberIds"]); len(got) != 1 || got[0] != f.charlie {
+		t.Errorf("update_team replace members = %v, want [%d]", got, f.charlie)
+	}
+	callMCPToolErr(t, f, "update_team", map[string]any{"id": teamID, "name": "The Reds"}, "already exists")
+	callMCPToolErr(t, f, "update_team", map[string]any{"id": teamID, "name": ""}, "name is required")
+	callMCPToolErr(t, f, "update_team", map[string]any{"id": 99999, "name": "Nope"}, "not found")
+	callMCPToolErr(t, f, "update_team", map[string]any{"id": 0, "name": "Zero"}, "at least 1")
+	callMCPToolErr(t, f, "update_team", map[string]any{"id": teamID, "memberIds": []int64{99999}}, "person 99999 not found")
+
+	// delete_team cascades team membership and team scores.
+	if got := len(f.scores()); got != 4 {
+		t.Fatalf("fixture scores = %d, want 4", got)
+	}
+	out = callMCPToolOK(t, f, "delete_team", map[string]any{"id": f.teamID})
+	if out["deleted"] != true || int64(mcpNum(out["id"])) != f.teamID {
+		t.Errorf("delete_team = %+v", out)
+	}
+	if got := len(f.scores()); got != 3 {
+		t.Errorf("after deleting team: scores=%d, want 3", got)
+	}
+	for _, sc := range f.scores() {
+		if sc.TeamID != nil && *sc.TeamID == f.teamID {
+			t.Errorf("score for deleted team remains: %+v", sc)
+		}
+	}
+	callMCPToolErr(t, f, "delete_team", map[string]any{"id": f.teamID}, "not found")
+	callMCPToolErr(t, f, "delete_team", map[string]any{"id": 0}, "at least 1")
+	callMCPToolErr(t, f, "delete_team", map[string]any{"id": teamID, "extra": 1}, "unknown field")
+}
+
+func TestMCPWriteEpisodes(t *testing.T) {
+	f := newMCPFixture(t)
+
+	// create_episode explicit values and trimming.
+	out := callMCPToolOK(t, f, "create_episode", map[string]any{
+		"number":   3,
+		"name":     "  Special  ",
+		"playedOn": "2026-02-01",
+	})
+	if mcpNum(out["id"]) <= 0 || mcpNum(out["number"]) != 3 || out["name"] != "Special" || out["playedOn"] != "2026-02-01" {
+		t.Fatalf("create_episode = %+v", out)
+	}
+	if tasks, ok := out["tasks"].([]any); !ok || len(tasks) != 0 {
+		t.Errorf("create_episode tasks = %v, want []", out["tasks"])
+	}
+
+	// Auto number and nullable playedOn variants.
+	out = callMCPToolOK(t, f, "create_episode", map[string]any{"name": "Auto"})
+	if mcpNum(out["number"]) != 4 {
+		t.Errorf("auto episode number = %v, want 4", out["number"])
+	}
+	if v, ok := out["playedOn"]; !ok || v != nil {
+		t.Errorf("auto episode playedOn = %v (present=%v), want null", v, ok)
+	}
+	for _, args := range []map[string]any{
+		{"name": "NullDate", "playedOn": nil},
+		{"name": "EmptyDate", "playedOn": ""},
+	} {
+		out = callMCPToolOK(t, f, "create_episode", args)
+		if out["playedOn"] != nil {
+			t.Errorf("create_episode %v playedOn = %v, want null", args, out["playedOn"])
+		}
+	}
+
+	callMCPToolErr(t, f, "create_episode", map[string]any{"name": "BadDate", "playedOn": "02/01/2026"}, "YYYY-MM-DD")
+	callMCPToolErr(t, f, "create_episode", map[string]any{"name": "BadDate", "playedOn": "2026-13-40"}, "YYYY-MM-DD")
+	callMCPToolErr(t, f, "create_episode", map[string]any{"name": ""}, "name is required")
+	callMCPToolErr(t, f, "create_episode", map[string]any{"name": strings.Repeat("e", 201)}, "at most 200")
+	callMCPToolErr(t, f, "create_episode", map[string]any{"name": "Extra", "extra": 1}, "unknown field")
+
+	// update_episode tri-state playedOn: omit keeps, null clears, string sets.
+	out = callMCPToolOK(t, f, "update_episode", map[string]any{"id": f.ep1, "name": "Pilot Renamed"})
+	if out["name"] != "Pilot Renamed" || out["playedOn"] != "2026-01-05" || mcpNum(out["number"]) != 1 {
+		t.Errorf("update_episode partial = %+v", out)
+	}
+	if got := len(mcpSlice(t, out["tasks"])); got != 2 {
+		t.Errorf("update_episode tasks = %d, want 2", got)
+	}
+	out = callMCPToolOK(t, f, "update_episode", map[string]any{"id": f.ep1, "playedOn": nil})
+	if out["playedOn"] != nil {
+		t.Errorf("update_episode null playedOn = %v, want null", out["playedOn"])
+	}
+	out = callMCPToolOK(t, f, "update_episode", map[string]any{"id": f.ep1, "playedOn": "2026-03-04"})
+	if out["playedOn"] != "2026-03-04" {
+		t.Errorf("update_episode set playedOn = %v", out["playedOn"])
+	}
+	out = callMCPToolOK(t, f, "update_episode", map[string]any{"id": f.ep1, "number": 7})
+	if mcpNum(out["number"]) != 7 || out["playedOn"] != "2026-03-04" {
+		t.Errorf("update_episode number-only = %+v", out)
+	}
+	out = callMCPToolOK(t, f, "update_episode", map[string]any{"id": f.ep1, "playedOn": ""})
+	if out["playedOn"] != nil {
+		t.Errorf("update_episode empty playedOn = %v, want null", out["playedOn"])
+	}
+
+	callMCPToolErr(t, f, "update_episode", map[string]any{"id": f.ep1, "playedOn": "not-a-date"}, "YYYY-MM-DD")
+	callMCPToolErr(t, f, "update_episode", map[string]any{"id": f.ep1, "name": ""}, "name is required")
+	callMCPToolErr(t, f, "update_episode", map[string]any{"id": 99999, "name": "Ghost"}, "not found")
+	callMCPToolErr(t, f, "update_episode", map[string]any{"id": 0, "name": "Zero"}, "at least 1")
+	callMCPToolErr(t, f, "update_episode", map[string]any{"id": f.ep1, "extra": true}, "unknown field")
+
+	// Failed update rolls back earlier fields in the same call.
+	callMCPToolErr(t, f, "update_episode", map[string]any{"id": f.ep1, "number": 99, "name": ""}, "name is required")
+	for _, ep := range mcpSlice(t, f.stateSnapshot()["episodes"]) {
+		if int64(mcpNum(ep["id"])) == f.ep1 && mcpNum(ep["number"]) != 7 {
+			t.Errorf("failed update_episode partially changed number: %v", ep["number"])
+		}
+	}
+
+	// delete_episode cascades tasks and scores.
+	out = callMCPToolOK(t, f, "delete_episode", map[string]any{"id": f.ep1})
+	if out["deleted"] != true || int64(mcpNum(out["id"])) != f.ep1 {
+		t.Errorf("delete_episode = %+v", out)
+	}
+	st := f.stateSnapshot()
+	if got := len(mcpSlice(t, st["episodes"])); got != 5 {
+		t.Errorf("episodes after delete ep1 = %d, want 5", got)
+	}
+	if got := len(mcpSlice(t, st["scores"])); got != 1 {
+		t.Errorf("scores after delete ep1 = %d, want 1", got)
+	}
+	scores := f.scores()
+	if len(scores) != 1 || scores[0].EpisodeID != f.ep2 || mcpNum(*scores[0].PersonID) != mcpNum(f.bob) {
+		t.Errorf("remaining scores after delete ep1 = %+v", scores)
+	}
+	remainingEpisodes := mcpSlice(t, st["episodes"])
+	if got := len(mcpSlice(t, remainingEpisodes[0]["tasks"])); got != 1 {
+		t.Errorf("first remaining episode tasks = %d, want 1", got)
+	}
+	callMCPToolErr(t, f, "delete_episode", map[string]any{"id": f.ep1}, "not found")
+	callMCPToolErr(t, f, "delete_episode", map[string]any{"id": 0}, "at least 1")
+	callMCPToolErr(t, f, "delete_episode", map[string]any{"id": f.ep2, "extra": 1}, "unknown field")
+}
+
+func TestMCPWriteTasks(t *testing.T) {
+	f := newMCPFixture(t)
+
+	out := callMCPToolOK(t, f, "create_task", map[string]any{"episodeId": f.ep2, "title": "  New Task  "})
+	if mcpNum(out["id"]) <= 0 || int64(mcpNum(out["episodeId"])) != f.ep2 || out["title"] != "New Task" {
+		t.Fatalf("create_task = %+v", out)
+	}
+	callMCPToolErr(t, f, "create_task", map[string]any{"episodeId": f.ep2, "title": ""}, "title is required")
+	callMCPToolErr(t, f, "create_task", map[string]any{"episodeId": f.ep2, "title": strings.Repeat("t", 201)}, "at most 200")
+	callMCPToolErr(t, f, "create_task", map[string]any{"episodeId": 99999, "title": "Ghost"}, "episode not found")
+	callMCPToolErr(t, f, "create_task", map[string]any{"episodeId": 0, "title": "Zero"}, "at least 1")
+	callMCPToolErr(t, f, "create_task", map[string]any{"episodeId": f.ep2, "title": "X", "extra": 1}, "unknown field")
+
+	// delete_task cascades only that task's scores.
+	if got := len(f.scores()); got != 4 {
+		t.Fatalf("fixture scores = %d, want 4", got)
+	}
+	out = callMCPToolOK(t, f, "delete_task", map[string]any{"id": f.task1})
+	if out["deleted"] != true || int64(mcpNum(out["id"])) != f.task1 {
+		t.Errorf("delete_task = %+v", out)
+	}
+	scores := f.scores()
+	if len(scores) != 2 {
+		t.Errorf("scores after delete task1 = %d, want 2", len(scores))
+	}
+	for _, sc := range scores {
+		if sc.TaskID != nil && *sc.TaskID == f.task1 {
+			t.Errorf("score for deleted task remains: %+v", sc)
+		}
+	}
+	callMCPToolErr(t, f, "delete_task", map[string]any{"id": f.task1}, "not found")
+	callMCPToolErr(t, f, "delete_task", map[string]any{"id": 0}, "at least 1")
+	callMCPToolErr(t, f, "delete_task", map[string]any{"id": f.task2, "extra": 1}, "unknown field")
+}
+
+func TestMCPWriteScoresCreate(t *testing.T) {
+	f := newMCPFixture(t)
+
+	out := callMCPToolOK(t, f, "create_scores", map[string]any{
+		"entries": []map[string]any{
+			{"episodeId": f.ep2, "taskId": f.task3, "personId": f.charlie, "points": 6},
+			{"episodeId": f.ep2, "taskId": f.task3, "personId": f.charlie, "points": 1},
+			{"episodeId": f.ep2, "personId": f.alice, "points": -2},
+			{"episodeId": f.ep2, "teamId": f.teamID, "points": 2},
+		},
+	})
+	if mcpNum(out["created"]) != 4 {
+		t.Fatalf("create_scores = %+v, want created 4", out)
+	}
+	if got := len(f.scores()); got != 8 {
+		t.Errorf("scores after create = %d, want 8", got)
+	}
+
+	// Validation errors leave scores unchanged.
+	before := len(f.scores())
+	for _, tc := range []struct {
+		name  string
+		entry map[string]any
+		want  string
+	}{
+		{"both subject kinds", map[string]any{"episodeId": f.ep2, "personId": f.alice, "teamId": f.teamID, "points": 1}, "exactly one"},
+		{"no subject kind", map[string]any{"episodeId": f.ep2, "points": 1}, "exactly one"},
+		{"missing episode", map[string]any{"episodeId": 99999, "personId": f.alice, "points": 1}, "episode not found"},
+		{"missing task", map[string]any{"episodeId": f.ep2, "taskId": 99999, "personId": f.alice, "points": 1}, "task not found"},
+		{"wrong episode task", map[string]any{"episodeId": f.ep1, "taskId": f.task3, "personId": f.alice, "points": 1}, "task does not belong to episode"},
+		{"missing person", map[string]any{"episodeId": f.ep2, "personId": 99999, "points": 1}, "person not found"},
+		{"missing team", map[string]any{"episodeId": f.ep2, "teamId": 99999, "points": 1}, "team not found"},
+	} {
+		callMCPToolErr(t, f, "create_scores", map[string]any{"entries": []map[string]any{tc.entry}}, tc.want)
+	}
+	callMCPToolErr(t, f, "create_scores", map[string]any{
+		"entries": []map[string]any{
+			{"episodeId": f.ep2, "personId": f.alice, "points": 3},
+			{"episodeId": f.ep2, "personId": f.alice, "points": 3},
+		},
+	}, "duplicate score entry")
+	// Atomic: a valid entry before an invalid one must not be stored.
+	callMCPToolErr(t, f, "create_scores", map[string]any{
+		"entries": []map[string]any{
+			{"episodeId": f.ep2, "personId": f.alice, "points": 9},
+			{"episodeId": f.ep2, "personId": 99999, "points": 9},
+		},
+	}, "person not found")
+	if got := len(f.scores()); got != before {
+		t.Errorf("failed create_scores changed score count: got %d, want %d", got, before)
+	}
+
+	callMCPToolErr(t, f, "create_scores", map[string]any{}, "entries is required")
+	callMCPToolErr(t, f, "create_scores", map[string]any{"entries": nil}, "entries is required")
+	callMCPToolErr(t, f, "create_scores", map[string]any{"entries": []map[string]any{{"episodeId": f.ep2, "personId": f.alice, "points": 1, "extra": true}}}, "unknown field")
+	callMCPToolErr(t, f, "create_scores", map[string]any{"entries": []map[string]any{{"episodeId": f.ep2, "personId": f.alice, "points": "five"}}}, "invalid tool arguments")
+
+	// Successful create is journaled and can be undone.
+	if _, err := f.st.Undo(context.Background()); err != nil {
+		t.Fatalf("undo create_scores: %v", err)
+	}
+	if got := len(f.scores()); got != 4 {
+		t.Errorf("scores after undo = %d, want 4", got)
+	}
+}
+
+func TestMCPWriteScoresReplaceEpisode(t *testing.T) {
+	f := newMCPFixture(t)
+
+	// Add a task2 score that must survive a task1-scoped replacement.
+	out := callMCPToolOK(t, f, "create_scores", map[string]any{
+		"entries": []map[string]any{{"episodeId": f.ep1, "taskId": f.task2, "personId": f.alice, "points": 3}},
+	})
+	if mcpNum(out["created"]) != 1 {
+		t.Fatalf("setup task2 score = %+v", out)
+	}
+
+	// Entries without episodeId are scoped to the outer episode. A taskId omitted
+	// means an episode-level score, while task1 replaces only task1's scores.
+	out = callMCPToolOK(t, f, "replace_episode_scores", map[string]any{
+		"episodeId": f.ep1,
+		"entries": []map[string]any{
+			{"taskId": f.task1, "personId": f.alice, "points": 10},
+			{"personId": f.bob, "points": 1},
+		},
+	})
+	if mcpNum(out["created"]) != 2 {
+		t.Fatalf("replace_episode_scores = %+v", out)
+	}
+
+	var ep1 []store.Score
+	for _, sc := range f.scores() {
+		if sc.EpisodeID == f.ep1 {
+			ep1 = append(ep1, sc)
+		}
+	}
+	// task2 alice 3 preserved; task1 alice 10; episode-level bob 1. Old
+	// task1 team 3 and episode-level charlie 2 were replaced.
+	if len(ep1) != 3 {
+		t.Fatalf("ep1 scores after replace = %+v, want 3 rows", ep1)
+	}
+	sawTask2, sawTask1, sawNil := false, false, false
+	for _, sc := range ep1 {
+		switch {
+		case sc.TaskID != nil && *sc.TaskID == f.task2:
+			sawTask2 = sc.Points == 3 && sc.PersonID != nil && *sc.PersonID == f.alice
+		case sc.TaskID != nil && *sc.TaskID == f.task1:
+			sawTask1 = sc.Points == 10 && sc.PersonID != nil && *sc.PersonID == f.alice
+		case sc.TaskID == nil:
+			sawNil = sc.Points == 1 && sc.PersonID != nil && *sc.PersonID == f.bob
+		}
+	}
+	if !sawTask2 || !sawTask1 || !sawNil {
+		t.Errorf("replace_episode_scores scopes wrong: task2=%v task1=%v nil=%v rows=%+v", sawTask2, sawTask1, sawNil, ep1)
+	}
+	// Episode 2 score untouched.
+	ep2Count := 0
+	for _, sc := range f.scores() {
+		if sc.EpisodeID == f.ep2 {
+			ep2Count++
+		}
+	}
+	if ep2Count != 1 {
+		t.Errorf("ep2 scores after ep1 replace = %d, want 1", ep2Count)
+	}
+
+	// Entry episodeId that matches is accepted; mismatch is rejected.
+	out = callMCPToolOK(t, f, "replace_episode_scores", map[string]any{
+		"episodeId": f.ep1,
+		"entries":   []map[string]any{{"episodeId": f.ep1, "taskId": f.task1, "personId": f.alice, "points": 11}},
+	})
+	if mcpNum(out["created"]) != 1 {
+		t.Fatalf("replace matching episodeId = %+v", out)
+	}
+	callMCPToolErr(t, f, "replace_episode_scores", map[string]any{
+		"episodeId": f.ep1,
+		"entries":   []map[string]any{{"episodeId": f.ep2, "personId": f.alice, "points": 1}},
+	}, "does not match episode")
+
+	// Duplicate scopes are rejected atomically.
+	before := len(f.scores())
+	callMCPToolErr(t, f, "replace_episode_scores", map[string]any{
+		"episodeId": f.ep1,
+		"entries": []map[string]any{
+			{"personId": f.alice, "points": 1},
+			{"personId": f.alice, "points": 2},
+		},
+	}, "duplicate score")
+	if got := len(f.scores()); got != before {
+		t.Errorf("failed replace changed scores: %d, want %d", got, before)
+	}
+	callMCPToolErr(t, f, "replace_episode_scores", map[string]any{"episodeId": 99999, "entries": []map[string]any{}}, "episode not found")
+	callMCPToolErr(t, f, "replace_episode_scores", map[string]any{"episodeId": 0, "entries": []map[string]any{}}, "at least 1")
+	callMCPToolErr(t, f, "replace_episode_scores", map[string]any{"episodeId": f.ep1}, "entries is required")
+	callMCPToolErr(t, f, "replace_episode_scores", map[string]any{"episodeId": f.ep1, "entries": []map[string]any{{"personId": f.alice, "points": 1, "extra": 1}}}, "unknown field")
+
+	// Empty entries clear every score for the episode, leaving other episodes.
+	out = callMCPToolOK(t, f, "replace_episode_scores", map[string]any{
+		"episodeId": f.ep1,
+		"entries":   []map[string]any{},
+	})
+	if mcpNum(out["created"]) != 0 {
+		t.Errorf("replace episode empty entries = %+v, want created 0", out)
+	}
+	for _, sc := range f.scores() {
+		if sc.EpisodeID == f.ep1 {
+			t.Errorf("ep1 score survived empty replace: %+v", sc)
+		}
+	}
+	if got := len(f.scores()); got != 1 {
+		t.Errorf("scores after clearing ep1 = %d, want 1 (ep2 only)", got)
+	}
+
+	// Replacement is journaled and undo restores the previous ep1 snapshot.
+	if _, err := f.st.Undo(context.Background()); err != nil {
+		t.Fatalf("undo replace_episode_scores: %v", err)
+	}
+	restored := 0
+	for _, sc := range f.scores() {
+		if sc.EpisodeID == f.ep1 {
+			restored++
+		}
+	}
+	if restored == 0 {
+		t.Error("undo did not restore ep1 scores")
+	}
+}
+
+func TestMCPWriteScoresReplaceTask(t *testing.T) {
+	f := newMCPFixture(t)
+
+	// Entries referencing another episode/task are still scoped to task1 by the
+	// store, matching REST semantics.
+	out := callMCPToolOK(t, f, "replace_task_scores", map[string]any{
+		"taskId": f.task1,
+		"entries": []map[string]any{
+			{"episodeId": f.ep2, "taskId": f.task3, "personId": f.alice, "points": 10},
+			{"teamId": f.teamID, "points": 2},
+		},
+	})
+	if mcpNum(out["created"]) != 2 {
+		t.Fatalf("replace_task_scores = %+v", out)
+	}
+	task1Rows := 0
+	sawAlice, sawTeam := false, false
+	others := 0
+	for _, sc := range f.scores() {
+		if sc.TaskID != nil && *sc.TaskID == f.task1 {
+			task1Rows++
+			if sc.EpisodeID != f.ep1 {
+				t.Errorf("task1 score has episode %d, want %d", sc.EpisodeID, f.ep1)
+			}
+			if sc.PersonID != nil && *sc.PersonID == f.alice && sc.Points == 10 {
+				sawAlice = true
+			}
+			if sc.TeamID != nil && *sc.TeamID == f.teamID && sc.Points == 2 {
+				sawTeam = true
+			}
+			continue
+		}
+		others++
+	}
+	if task1Rows != 2 || !sawAlice || !sawTeam {
+		t.Errorf("task1 scores after replace: rows=%d alice=%v team=%v all=%+v", task1Rows, sawAlice, sawTeam, f.scores())
+	}
+	// Episode-level charlie 2 and ep2 bob 4 must remain (2 other rows).
+	if others != 2 {
+		t.Errorf("non-task1 score rows = %d, want 2", others)
+	}
+	for _, sc := range f.scores() {
+		if sc.TaskID == nil && sc.PersonID != nil && *sc.PersonID == f.charlie && sc.Points == 2 {
+			goto charlieOK
+		}
+	}
+	t.Error("episode-level score was disturbed by replace_task_scores")
+charlieOK:
+
+	// Duplicate scopes rejected atomically.
+	before := len(f.scores())
+	callMCPToolErr(t, f, "replace_task_scores", map[string]any{
+		"taskId": f.task1,
+		"entries": []map[string]any{
+			{"personId": f.alice, "points": 1},
+			{"personId": f.alice, "points": 2},
+		},
+	}, "duplicate score")
+	if got := len(f.scores()); got != before {
+		t.Errorf("failed replace_task_scores changed scores: %d, want %d", got, before)
+	}
+	callMCPToolErr(t, f, "replace_task_scores", map[string]any{"taskId": 99999, "entries": []map[string]any{}}, "not found")
+	callMCPToolErr(t, f, "replace_task_scores", map[string]any{"taskId": 0, "entries": []map[string]any{}}, "at least 1")
+	callMCPToolErr(t, f, "replace_task_scores", map[string]any{"taskId": f.task1}, "entries is required")
+	callMCPToolErr(t, f, "replace_task_scores", map[string]any{"taskId": f.task1, "entries": []map[string]any{{"personId": 99999, "points": 1}}}, "person not found")
+	callMCPToolErr(t, f, "replace_task_scores", map[string]any{"taskId": f.task1, "entries": []map[string]any{{"personId": f.alice, "points": 1, "extra": 1}}}, "unknown field")
+
+	// Empty entries clear every score for the task only.
+	out = callMCPToolOK(t, f, "replace_task_scores", map[string]any{
+		"taskId":  f.task1,
+		"entries": []map[string]any{},
+	})
+	if mcpNum(out["created"]) != 0 {
+		t.Errorf("replace task empty entries = %+v", out)
+	}
+	for _, sc := range f.scores() {
+		if sc.TaskID != nil && *sc.TaskID == f.task1 {
+			t.Errorf("task1 score survived empty replace: %+v", sc)
+		}
+	}
+	if got := len(f.scores()); got != 2 {
+		t.Errorf("scores after clearing task1 = %d, want 2", got)
+	}
+}
+
+func TestMCPWriteDeleteScoreAndTiebreak(t *testing.T) {
+	f := newMCPFixture(t)
+
+	scores := f.scores()
+	if len(scores) != 4 {
+		t.Fatalf("fixture scores = %d, want 4", len(scores))
+	}
+	victim := scores[0]
+
+	out := callMCPToolOK(t, f, "delete_score", map[string]any{"id": victim.ID})
+	if out["deleted"] != true || int64(mcpNum(out["id"])) != victim.ID {
+		t.Errorf("delete_score = %+v", out)
+	}
+	if got := len(f.scores()); got != 3 {
+		t.Errorf("scores after delete = %d, want 3", got)
+	}
+	for _, sc := range f.scores() {
+		if sc.ID == victim.ID {
+			t.Errorf("deleted score still present: %+v", sc)
+		}
+	}
+	// Journaled for undo: original row (including id) returns.
+	if _, err := f.st.Undo(context.Background()); err != nil {
+		t.Fatalf("undo delete_score: %v", err)
+	}
+	restored := false
+	for _, sc := range f.scores() {
+		if sc.ID == victim.ID && sc.EpisodeID == victim.EpisodeID && sc.Points == victim.Points {
+			restored = true
+		}
+	}
+	if !restored {
+		t.Errorf("undo did not restore deleted score %+v", victim)
+	}
+
+	callMCPToolErr(t, f, "delete_score", map[string]any{"id": victim.ID + 1000}, "not found")
+	callMCPToolErr(t, f, "delete_score", map[string]any{"id": 0}, "at least 1")
+	callMCPToolErr(t, f, "delete_score", map[string]any{"id": victim.ID, "extra": 1}, "unknown field")
+	callMCPToolErr(t, f, "delete_score", map[string]any{"id": "bad"}, "invalid tool arguments")
+
+	// Ranking tie-break setting.
+	out = callMCPToolOK(t, f, "set_ranking_tiebreak", map[string]any{"tieBreak": "name"})
+	if out["tieBreak"] != "name" {
+		t.Errorf("set_ranking_tiebreak = %+v", out)
+	}
+	ranking, err := f.st.GetRankingSettings(context.Background())
+	if err != nil {
+		t.Fatalf("get ranking: %v", err)
+	}
+	if ranking.TieBreak != "name" {
+		t.Errorf("stored tieBreak = %q, want name", ranking.TieBreak)
+	}
+	out = callMCPToolOK(t, f, "set_ranking_tiebreak", map[string]any{"tieBreak": "wins"})
+	if out["tieBreak"] != "wins" {
+		t.Errorf("set_ranking_tiebreak wins = %+v", out)
+	}
+	callMCPToolErr(t, f, "set_ranking_tiebreak", map[string]any{"tieBreak": "random"}, `must be "wins" or "name"`)
+	callMCPToolErr(t, f, "set_ranking_tiebreak", map[string]any{}, `must be "wins" or "name"`)
+	callMCPToolErr(t, f, "set_ranking_tiebreak", map[string]any{"tieBreak": "name", "extra": true}, "unknown field")
 }

@@ -120,10 +120,11 @@ The whole app state in one payload. Shape:
 - `{"error":"human readable message"}`. 400 validation, 401 auth, 404 not found, 409 conflict/duplicate, 429 rate limit, 500 internal.
 - All writes are transactional.
 
-## MCP server (read-only)
+## MCP server
 
-`POST /api/mcp` is a read-only Model Context Protocol server over Streamable HTTP
-(JSON-RPC 2.0) for operators and local agents.
+`POST /api/mcp` is a Model Context Protocol server over Streamable HTTP
+(JSON-RPC 2.0) for operators and local agents. It exposes read tools and
+guarded write tools that reuse the same store mutations as the admin API.
 
 - Auth: `Authorization: Bearer <TASKMASTER_MCP_TOKEN>` only, compared in constant
   time. Session cookies are ignored and no cookie is ever set. If
@@ -138,13 +139,36 @@ The whole app state in one payload. Shape:
 - Header `MCP-Protocol-Version` echoes the negotiated revision (`2024-11-05`,
   `2025-03-26`, `2025-06-18`, `2025-11-25`; fallback `2025-11-25`) and responses
   set `Cache-Control: no-store`.
-- Tools (all read-only, list tools accept `limit` 1..500, default 100, clamped):
+- Read tools (list tools accept `limit` 1..500, default 100, clamped):
   `get_state`, `get_rankings`, `list_episodes`, `list_tasks` (filters
   `episode_id`, `episode_number`, `search`), `list_people` (`search`),
-  `list_teams` (`search`). Results include both JSON text content and
-  `structuredContent`.
-- The admin password, password override, session cookie/key and admin settings
-  are never returned.
+  `list_teams` (`search`).
+- Write tools (strict JSON arguments, unknown fields rejected; return normal
+  `isError: true` tool errors on validation/conflict/not-found failures):
+  - People: `create_person` (`name`, optional `email`), `update_person` (`id`,
+    `name`, optional `email`; email replacement/clear matches REST),
+    `delete_person` (`id`; cascades team memberships and scores).
+  - Teams: `create_team` (`name`, optional `memberIds`), `update_team` (`id`,
+    optional `name` and `memberIds`; `[]` clears members), `delete_team` (`id`;
+    cascades memberships and scores).
+  - Episodes: `create_episode` (optional `number`, `name`, optional nullable
+    `playedOn` as `YYYY-MM-DD`), `update_episode` (`id`, optional `number`,
+    `name`, and tri-state `playedOn`: omit to keep, `null`/`""` to clear,
+    date string to set), `delete_episode` (`id`; cascades tasks and scores).
+  - Tasks: `create_task` (`episodeId`, `title`), `delete_task` (`id`; cascades
+    task scores).
+  - Scores: `create_scores` (`entries` appended atomically; exact duplicate
+    entries rejected), `replace_episode_scores` (`episodeId`, `entries`;
+    replaces only scopes present, empty array clears the episode),
+    `replace_task_scores` (`taskId`, `entries`; replaces all scores for the
+    task, empty array clears it), `delete_score` (`id`). Each entry has
+    `episodeId`, optional nullable `taskId`, nullable `personId`/`teamId` with
+    exactly one subject, and `points`. Score mutations are journaled for undo.
+  - Ranking: `set_ranking_tiebreak` (`tieBreak`: `wins` or `name`).
+- Excluded: login/password, backups, the undo API, import/export, Umami
+  settings, photo uploads. The admin password, password override, session
+  cookie/key and admin settings are never returned.
+- Results include both JSON text content and `structuredContent`.
 
 ## Pages
 
