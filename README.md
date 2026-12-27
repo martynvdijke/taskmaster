@@ -65,6 +65,7 @@ container healthcheck probes `http://localhost:6270/healthz`; use
 | `DATABASE_PATH` | – | Alias for `TM_DB` (homelab env-file shape); used only when `TM_DB` is unset. |
 | `TM_ADMIN_PASSWORD` | `changeme` | Admin password. The default is insecure; the server logs a loud warning at startup when it is used. |
 | `TASKMASTER_MCP_TOKEN` | – | Bearer secret for the read/write MCP server at `POST /api/mcp`. Empty (default) disables the endpoint (every request gets 401). |
+| `TM_TRUSTED_PROXIES` | – | Comma-separated proxy IPs/CIDRs allowed to supply `X-Forwarded-For`/`X-Real-IP`. Empty means forwarding headers are ignored and the peer address is used. |
 
 `-addr` and `-db` flags remain available as explicit overrides and win over the
 environment.
@@ -121,6 +122,30 @@ Read the whole state (public):
 ```sh
 curl -sS http://localhost:8080/api/state | jq .
 ```
+
+## Audit Log
+
+Every account event (login success/failure, logout, password change/reset,
+session check) and mutating operation records an append-only row in the
+`audit_log` table: UTC time, actor snapshot, auth method, client IP, user agent,
+dotted action, entity type/id, human summary, safe JSON metadata, outcome and
+HTTP status. Request bodies, passwords, session cookies and tokens are never
+stored. Admin mutations not covered by a semantic handler record fall back to a
+generic `http.<method>.<route>` entry; MCP write tools are recorded as the
+`mcp-token` api_token actor.
+
+Read the trail newest first (admin session required; filters are all optional):
+
+```sh
+curl -sS -b /tmp/tm-cookies \
+  'http://localhost:8080/api/admin/audit?actor=admin&action=person.create&from=2026-01-01&limit=50&offset=0'
+# -> {"entries":[...],"total":1,"limit":50,"offset":0}
+```
+
+Supported filters: `actor`, `action` (exact, or a prefix with `*`), `entity_type`,
+`entity_id`, `ip`, `status` (`success`, `failure`, `denied`), `from`, `to`
+(YYYY-MM-DD or RFC3339), `limit` (max 500, default 50) and `offset`. The admin
+console has a matching **Audit log** panel.
 
 ## MCP Server
 

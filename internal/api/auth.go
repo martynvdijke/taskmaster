@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -85,20 +86,43 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if !decodeJSON(w, r, &body) {
+		s.audit(r, auditEvent{
+			Action: "auth.login.failure", EntityType: "admin", EntityID: "admin",
+			Summary: "admin login failed: invalid request", Outcome: "failure",
+			ActorType: "admin", ActorID: "admin", ActorUsername: "admin", ActorRole: "admin", AuthMethod: "password",
+			Metadata: map[string]any{"reason": "invalid_request"},
+		})
 		return
 	}
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if s.limiter.blocked(ip, time.Now()) {
+		s.audit(r, auditEvent{
+			Action: "auth.login.failure", EntityType: "admin", EntityID: "admin",
+			Summary: "admin login blocked: too many attempts", Outcome: "failure",
+			ActorType: "admin", ActorID: "admin", ActorUsername: "admin", ActorRole: "admin", AuthMethod: "password",
+			Metadata: map[string]any{"reason": "rate_limited"},
+		})
 		writeError(w, http.StatusTooManyRequests, "too many login attempts")
 		return
 	}
 	if !s.validPassword(r.Context(), body.Password) {
 		s.limiter.fail(ip, time.Now())
+		s.audit(r, auditEvent{
+			Action: "auth.login.failure", EntityType: "admin", EntityID: "admin",
+			Summary: "admin login failed: invalid password", Outcome: "failure",
+			ActorType: "admin", ActorID: "admin", ActorUsername: "admin", ActorRole: "admin", AuthMethod: "password",
+			Metadata: map[string]any{"reason": "invalid_password"},
+		})
 		writeError(w, http.StatusUnauthorized, "invalid password")
 		return
 	}
 	s.limiter.reset(ip)
 	s.setSessionCookie(w)
+	s.audit(r, auditEvent{
+		Action: "auth.login.success", EntityType: "admin", EntityID: "admin",
+		Summary: "admin signed in", ActorType: "admin", ActorID: "admin",
+		ActorUsername: "admin", ActorRole: "admin", AuthMethod: "password",
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -141,21 +165,42 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		NewPassword     string `json:"newPassword"`
 	}
 	if !decodeJSON(w, r, &body) {
+		s.audit(r, auditEvent{
+			Action: "auth.password.change", EntityType: "admin", EntityID: "admin",
+			Summary: "admin failed to change password: invalid request", Outcome: "failure",
+			Metadata: map[string]any{"reason": "invalid_request"},
+		})
 		return
 	}
 	if body.CurrentPassword != "" && !s.validPassword(r.Context(), body.CurrentPassword) {
+		s.audit(r, auditEvent{
+			Action: "auth.password.change", EntityType: "admin", EntityID: "admin",
+			Summary: "admin failed to change password: invalid current password", Outcome: "denied",
+			Metadata: map[string]any{"reason": "invalid_current_password"},
+		})
 		writeError(w, http.StatusUnauthorized, "invalid current password")
 		return
 	}
 	newPassword := strings.TrimSpace(body.NewPassword)
 	if n := utf8.RuneCountInString(newPassword); n < 4 || n > 200 {
+		s.audit(r, auditEvent{
+			Action: "auth.password.change", EntityType: "admin", EntityID: "admin",
+			Summary: "admin failed to change password: invalid new password", Outcome: "failure",
+			Metadata: map[string]any{"reason": "invalid_new_password"},
+		})
 		writeError(w, http.StatusBadRequest, "new password must be between 4 and 200 characters")
 		return
 	}
 	if err := s.st.SetAdminPasswordOverride(r.Context(), newPassword); err != nil {
+		s.auditStoreFailure(r, "auth.password.change", "admin", "admin", err, nil)
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "auth.password.change", EntityType: "admin", EntityID: "admin",
+		Summary:  "admin changed the admin password",
+		Metadata: map[string]any{"hasOverride": true},
+	})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "hasOverride": true})
 }
 
@@ -169,33 +214,68 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
 	if err := dec.Decode(&body); err != nil && err != io.EOF {
+		s.audit(r, auditEvent{
+			Action: "auth.password.reset", EntityType: "admin", EntityID: "admin",
+			Summary: "admin failed to reset password: invalid request", Outcome: "failure",
+			ActorType: "admin", ActorID: "admin", ActorUsername: "admin", ActorRole: "admin", AuthMethod: "password",
+			Metadata: map[string]any{"reason": "invalid_request"},
+		})
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 	authed := s.authenticated(r)
 	recovery := body.RecoveryPassword != "" && constantTimeEqual(body.RecoveryPassword, s.password)
 	if !authed && !recovery {
+		s.audit(r, auditEvent{
+			Action: "auth.password.reset", EntityType: "admin", EntityID: "admin",
+			Summary: "admin password reset failed: invalid recovery password", Outcome: "denied",
+			ActorType: "admin", ActorID: "admin", ActorUsername: "admin", ActorRole: "admin", AuthMethod: "password",
+			Metadata: map[string]any{"reason": "invalid_recovery_password"},
+		})
 		writeError(w, http.StatusUnauthorized, "invalid recovery password")
 		return
 	}
 	newPassword := strings.TrimSpace(body.NewPassword)
 	if newPassword != "" {
 		if n := utf8.RuneCountInString(newPassword); n < 4 || n > 200 {
+			s.audit(r, auditEvent{
+				Action: "auth.password.reset", EntityType: "admin", EntityID: "admin",
+				Summary: "admin failed to reset password: invalid new password", Outcome: "failure",
+				Metadata: map[string]any{"reason": "invalid_new_password"},
+			})
 			writeError(w, http.StatusBadRequest, "new password must be between 4 and 200 characters")
 			return
 		}
 	}
 	if err := s.st.SetAdminPasswordOverride(r.Context(), newPassword); err != nil {
+		s.auditStoreFailure(r, "auth.password.reset", "admin", "admin", err, nil)
 		respondError(w, err)
 		return
 	}
 	if body.RecoveryPassword != "" {
 		s.setSessionCookie(w)
 	}
+	via := "session"
+	if !authed && recovery {
+		via = "recovery"
+	}
+	ev := auditEvent{
+		Action: "auth.password.reset", EntityType: "admin", EntityID: "admin",
+		Summary:  fmt.Sprintf("admin reset the admin password (via %s, resetToDefault=%t)", via, newPassword == ""),
+		Metadata: map[string]any{"resetToDefault": newPassword == "", "via": via},
+	}
+	if !authed {
+		ev.ActorType, ev.ActorID, ev.ActorUsername, ev.ActorRole, ev.AuthMethod = "admin", "admin", "admin", "admin", "password"
+	}
+	s.audit(r, ev)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "resetToDefault": newPassword == ""})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	s.audit(r, auditEvent{
+		Action: "auth.logout", EntityType: "admin", EntityID: "admin",
+		Summary: "admin signed out",
+	})
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
 		Value:    "",
@@ -213,8 +293,20 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	if s.st != nil {
 		override, _ = s.st.GetAdminPasswordOverride(r.Context())
 	}
+	authed := s.authenticated(r)
+	ev := auditEvent{
+		Action: "auth.session", EntityType: "admin", EntityID: "admin",
+		Metadata: map[string]any{"authenticated": authed, "hasPasswordOverride": override != ""},
+	}
+	if authed {
+		ev.Summary = "admin session checked: authenticated"
+	} else {
+		ev.Summary = "admin session checked: not authenticated"
+		ev.ActorType, ev.ActorID, ev.ActorUsername, ev.ActorRole, ev.AuthMethod = "anonymous", "", "anonymous", "", "none"
+	}
+	s.audit(r, ev)
 	writeJSON(w, http.StatusOK, map[string]bool{
-		"authenticated":       s.authenticated(r),
+		"authenticated":       authed,
 		"hasPasswordOverride": override != "",
 	})
 }
