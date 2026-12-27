@@ -27,7 +27,11 @@ const A = {
   undoAvailable: false,
   canUndo: false,
   importData: null,
-  leaving: false
+  leaving: false,
+  auditEntries: [],
+  auditTotal: 0,
+  auditOffset: 0,
+  auditLimit: 50
 };
 
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
@@ -2206,6 +2210,131 @@ function loadAdminTools() {
   loadBackups();
   loadRanking();
   loadDataTools();
+  loadAudit();
+}
+
+/* ----- audit log ----- */
+
+function auditFilterQuery() {
+  const params = new URLSearchParams();
+  const fields = [
+    ['audit-actor', 'actor'],
+    ['audit-action', 'action'],
+    ['audit-entity-type', 'entity_type'],
+    ['audit-ip', 'ip'],
+    ['audit-status', 'status'],
+    ['audit-from', 'from'],
+    ['audit-to', 'to']
+  ];
+  fields.forEach(([id, key]) => {
+    const node = $(id);
+    const value = node && node.value != null ? String(node.value).trim() : '';
+    if (value) params.set(key, value);
+  });
+  params.set('limit', String(A.auditLimit));
+  params.set('offset', String(A.auditOffset));
+  return params.toString();
+}
+
+function formatAuditTime(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'medium' });
+}
+
+function renderAudit() {
+  const tbody = $('audit-tbody');
+  if (!tbody) return;
+  const entries = A.auditEntries || [];
+
+  const empty = $('audit-empty');
+  if (empty) empty.hidden = entries.length > 0;
+
+  tbody.innerHTML = entries.map((entry) => {
+    const status = String(entry.status || entry.outcome || '');
+    const statusClass = status === 'success' || status === 'failure' || status === 'denied'
+      ? `audit-status--${status}`
+      : '';
+    const actor = entry.actorUsername || entry.actorId || entry.actorType || '';
+    const actorMeta = [entry.actorType, entry.actorRole].filter(Boolean).join(' · ');
+    const entity = entry.entityType
+      ? `${entry.entityType}${entry.entityId ? ` #${entry.entityId}` : ''}`
+      : '';
+    const meta = entry.metadata && typeof entry.metadata === 'object'
+      ? JSON.stringify(entry.metadata, null, 2)
+      : '';
+    const details = meta && meta !== '{}'
+      ? `<details class="audit-details"><summary>View</summary><pre>${esc(meta)}</pre></details>`
+      : '';
+
+    return `
+      <tr>
+        <td class="audit-time" title="${esc(entry.createdAt || '')}">${esc(formatAuditTime(entry.createdAt))}</td>
+        <td>${esc(actor)}${actorMeta ? `<br><span class="hint">${esc(actorMeta)}</span>` : ''}</td>
+        <td class="audit-ip">${esc(entry.ip || '')}</td>
+        <td><code>${esc(entry.action || '')}</code></td>
+        <td>${esc(entity)}</td>
+        <td>${esc(entry.summary || '')}</td>
+        <td><span class="audit-status ${statusClass}">${esc(status || 'unknown')}</span></td>
+        <td>${details}</td>
+      </tr>
+    `;
+  }).join('');
+
+  const from = entries.length ? A.auditOffset + 1 : 0;
+  const to = A.auditOffset + entries.length;
+  const count = $('audit-count');
+  if (count) {
+    count.textContent = A.auditTotal
+      ? `Showing ${from}–${to} of ${A.auditTotal} audit ${A.auditTotal === 1 ? 'entry' : 'entries'}.`
+      : 'No audit entries match these filters.';
+  }
+  const page = $('audit-page');
+  if (page) {
+    page.textContent = A.auditTotal
+      ? `${from}–${to} of ${A.auditTotal}`
+      : '0 entries';
+  }
+  const prev = $('audit-prev');
+  const next = $('audit-next');
+  if (prev) prev.disabled = A.auditOffset <= 0;
+  if (next) next.disabled = A.auditOffset + entries.length >= A.auditTotal;
+}
+
+async function loadAudit() {
+  const panel = $('audit-panel');
+  if (!panel) return;
+
+  let result;
+  try {
+    result = await api('/api/admin/audit?' + auditFilterQuery());
+  } catch (error) {
+    setError('audit-error', error.message);
+    return;
+  }
+
+  if (!result.ok) {
+    if (result.status === 401) {
+      handleSessionLost();
+      return;
+    }
+    if (isUnavailable(result.status)) {
+      panel.hidden = true;
+      return;
+    }
+    setError('audit-error', errorMessage(result));
+    return;
+  }
+
+  setError('audit-error', '');
+  panel.hidden = false;
+  const data = result.data || {};
+  A.auditEntries = Array.isArray(data.entries) ? data.entries : [];
+  A.auditTotal = num(data.total);
+  A.auditOffset = num(data.offset);
+  A.auditLimit = num(data.limit) || A.auditLimit;
+  renderAudit();
 }
 
 /* ----- backups ----- */
@@ -2992,6 +3121,36 @@ function bindEvents() {
   if ($('import-confirm')) $('import-confirm').addEventListener('change', syncImportSubmit);
   if ($('import-submit')) $('import-submit').addEventListener('click', runImport);
   if ($('undo-btn')) $('undo-btn').addEventListener('click', () => runUndo());
+
+  const auditFilters = $('audit-filters');
+  if (auditFilters) {
+    auditFilters.addEventListener('submit', (event) => {
+      event.preventDefault();
+      A.auditOffset = 0;
+      loadAudit();
+    });
+    auditFilters.addEventListener('input', () => setError('audit-error', ''));
+  }
+  if ($('audit-clear')) {
+    $('audit-clear').addEventListener('click', () => {
+      ['audit-actor', 'audit-action', 'audit-entity-type', 'audit-ip', 'audit-status', 'audit-from', 'audit-to']
+        .forEach((id) => { const node = $(id); if (node) node.value = ''; });
+      A.auditOffset = 0;
+      loadAudit();
+    });
+  }
+  if ($('audit-prev')) {
+    $('audit-prev').addEventListener('click', () => {
+      A.auditOffset = Math.max(0, A.auditOffset - A.auditLimit);
+      loadAudit();
+    });
+  }
+  if ($('audit-next')) {
+    $('audit-next').addEventListener('click', () => {
+      A.auditOffset += A.auditLimit;
+      loadAudit();
+    });
+  }
 
   window.addEventListener('beforeunload', (event) => {
     if (A.leaving) return;

@@ -51,9 +51,15 @@ func (s *Server) handleCreatePerson(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := s.st.CreatePerson(r.Context(), body.Name, body.Email)
 	if err != nil {
+		s.auditStoreFailure(r, "person.create", "person", "", err, map[string]any{"name": body.Name})
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "person.create", EntityType: "person", EntityID: idString(p.ID),
+		Summary:  fmt.Sprintf("admin created person #%d (%s)", p.ID, p.Name),
+		Metadata: map[string]any{"name": p.Name, "email": p.Email},
+	})
 	writeJSON(w, http.StatusCreated, p)
 }
 
@@ -68,9 +74,15 @@ func (s *Server) handleUpdatePerson(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := s.st.UpdatePerson(r.Context(), id, body.Name, body.Email)
 	if err != nil {
+		s.auditStoreFailure(r, "person.update", "person", idString(id), err, map[string]any{"name": body.Name})
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "person.update", EntityType: "person", EntityID: idString(p.ID),
+		Summary:  fmt.Sprintf("admin updated person #%d (%s)", p.ID, p.Name),
+		Metadata: map[string]any{"name": p.Name, "email": p.Email},
+	})
 	writeJSON(w, http.StatusOK, p)
 }
 
@@ -80,9 +92,14 @@ func (s *Server) handleDeletePerson(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.st.DeletePerson(r.Context(), id); err != nil {
+		s.auditStoreFailure(r, "person.delete", "person", idString(id), err, nil)
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "person.delete", EntityType: "person", EntityID: idString(id),
+		Summary: fmt.Sprintf("admin deleted person #%d", id),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -110,9 +127,15 @@ func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := s.st.CreateTeam(r.Context(), body.Name, body.MemberIDs)
 	if err != nil {
+		s.auditStoreFailure(r, "team.create", "team", "", err, map[string]any{"name": body.Name})
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "team.create", EntityType: "team", EntityID: idString(t.ID),
+		Summary:  fmt.Sprintf("admin created team #%d (%s) with %d member(s)", t.ID, t.Name, len(t.MemberIDs)),
+		Metadata: map[string]any{"name": t.Name, "memberIds": t.MemberIDs},
+	})
 	writeJSON(w, http.StatusCreated, t)
 }
 
@@ -130,9 +153,15 @@ func (s *Server) handleUpdateTeam(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := s.st.UpdateTeam(r.Context(), id, body.Name, body.MemberIDs)
 	if err != nil {
+		s.auditStoreFailure(r, "team.update", "team", idString(id), err, nil)
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "team.update", EntityType: "team", EntityID: idString(t.ID),
+		Summary:  fmt.Sprintf("admin updated team #%d (%s)", t.ID, t.Name),
+		Metadata: map[string]any{"name": t.Name, "memberIds": t.MemberIDs},
+	})
 	writeJSON(w, http.StatusOK, t)
 }
 
@@ -142,9 +171,14 @@ func (s *Server) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.st.DeleteTeam(r.Context(), id); err != nil {
+		s.auditStoreFailure(r, "team.delete", "team", idString(id), err, nil)
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "team.delete", EntityType: "team", EntityID: idString(id),
+		Summary: fmt.Sprintf("admin deleted team #%d", id),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -161,9 +195,15 @@ func (s *Server) handleCreateEpisode(w http.ResponseWriter, r *http.Request) {
 	}
 	ep, err := s.st.CreateEpisode(r.Context(), body.Number, body.Name, body.PlayedOn)
 	if err != nil {
+		s.auditStoreFailure(r, "episode.create", "episode", "", err, map[string]any{"name": body.Name})
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "episode.create", EntityType: "episode", EntityID: idString(ep.ID),
+		Summary:  fmt.Sprintf("admin created episode #%d (%s)", ep.Number, ep.Name),
+		Metadata: map[string]any{"number": ep.Number, "name": ep.Name, "playedOn": ep.PlayedOn},
+	})
 	writeJSON(w, http.StatusCreated, ep)
 }
 
@@ -182,9 +222,15 @@ func (s *Server) handleUpdateEpisode(w http.ResponseWriter, r *http.Request) {
 	}
 	ep, err := s.st.UpdateEpisode(r.Context(), id, body.Number, body.Name, &body.PlayedOn)
 	if err != nil {
+		s.auditStoreFailure(r, "episode.update", "episode", idString(id), err, nil)
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "episode.update", EntityType: "episode", EntityID: idString(ep.ID),
+		Summary:  fmt.Sprintf("admin updated episode #%d (%s)", ep.Number, ep.Name),
+		Metadata: map[string]any{"number": ep.Number, "name": ep.Name, "playedOn": ep.PlayedOn},
+	})
 	writeJSON(w, http.StatusOK, ep)
 }
 
@@ -194,9 +240,14 @@ func (s *Server) handleDeleteEpisode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.st.DeleteEpisode(r.Context(), id); err != nil {
+		s.auditStoreFailure(r, "episode.delete", "episode", idString(id), err, nil)
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "episode.delete", EntityType: "episode", EntityID: idString(id),
+		Summary: fmt.Sprintf("admin deleted episode #%d", id),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -212,9 +263,15 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := s.st.CreateTask(r.Context(), body.EpisodeID, body.Title)
 	if err != nil {
+		s.auditStoreFailure(r, "task.create", "task", "", err, map[string]any{"episodeId": body.EpisodeID, "title": body.Title})
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "task.create", EntityType: "task", EntityID: idString(t.ID),
+		Summary:  fmt.Sprintf("admin created task #%d (%s) in episode #%d", t.ID, t.Title, t.EpisodeID),
+		Metadata: map[string]any{"episodeId": t.EpisodeID, "title": t.Title},
+	})
 	writeJSON(w, http.StatusCreated, t)
 }
 
@@ -224,9 +281,14 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.st.DeleteTask(r.Context(), id); err != nil {
+		s.auditStoreFailure(r, "task.delete", "task", idString(id), err, nil)
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "task.delete", EntityType: "task", EntityID: idString(id),
+		Summary: fmt.Sprintf("admin deleted task #%d", id),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -263,9 +325,15 @@ func (s *Server) handleCreateScores(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := s.st.CreateScores(r.Context(), toInputs(body.Entries))
 	if err != nil {
+		s.auditStoreFailure(r, "score.create", "score", "", err, scoreEntriesMetadata(body.Entries, 0))
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "score.create", EntityType: "score",
+		Summary:  fmt.Sprintf("admin created %d score(s)", n),
+		Metadata: scoreEntriesMetadata(body.Entries, n),
+	})
 	writeJSON(w, http.StatusCreated, map[string]int{"created": n})
 }
 
@@ -282,15 +350,22 @@ func (s *Server) handleReplaceEpisodeScores(w http.ResponseWriter, r *http.Reque
 		if entries[i].EpisodeID == 0 {
 			entries[i].EpisodeID = body.EpisodeID
 		} else if entries[i].EpisodeID != body.EpisodeID {
+			s.audit(r, auditEvent{Action: "score.replace_episode", EntityType: "episode", EntityID: idString(body.EpisodeID), Summary: "admin failed to replace episode scores: episode mismatch", Outcome: "failure"})
 			writeError(w, http.StatusBadRequest, "entry episodeId does not match episode")
 			return
 		}
 	}
 	n, err := s.st.ReplaceEpisodeScores(r.Context(), body.EpisodeID, toInputs(entries))
 	if err != nil {
+		s.auditStoreFailure(r, "score.replace_episode", "episode", idString(body.EpisodeID), err, scoreEntriesMetadata(entries, 0))
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "score.replace_episode", EntityType: "episode", EntityID: idString(body.EpisodeID),
+		Summary:  fmt.Sprintf("admin replaced episode #%d scores (%d entry)", body.EpisodeID, n),
+		Metadata: scoreEntriesMetadata(entries, n),
+	})
 	writeJSON(w, http.StatusOK, map[string]int{"created": n})
 }
 
@@ -312,15 +387,22 @@ func (s *Server) handleReplaceEpisodeScoresByID(w http.ResponseWriter, r *http.R
 		if entries[i].EpisodeID == 0 {
 			entries[i].EpisodeID = id
 		} else if entries[i].EpisodeID != id {
+			s.audit(r, auditEvent{Action: "score.replace_episode", EntityType: "episode", EntityID: idString(id), Summary: "admin failed to replace episode scores: episode mismatch", Outcome: "failure"})
 			writeError(w, http.StatusBadRequest, "entry episodeId does not match episode")
 			return
 		}
 	}
 	n, err := s.st.ReplaceEpisodeScores(r.Context(), id, toInputs(entries))
 	if err != nil {
+		s.auditStoreFailure(r, "score.replace_episode", "episode", idString(id), err, scoreEntriesMetadata(entries, 0))
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "score.replace_episode", EntityType: "episode", EntityID: idString(id),
+		Summary:  fmt.Sprintf("admin replaced episode #%d scores (%d entry)", id, n),
+		Metadata: scoreEntriesMetadata(entries, n),
+	})
 	writeJSON(w, http.StatusOK, map[string]int{"created": n})
 }
 
@@ -339,9 +421,15 @@ func (s *Server) handleReplaceTaskScores(w http.ResponseWriter, r *http.Request)
 	}
 	n, err := s.st.ReplaceTaskScores(r.Context(), id, toInputs(body.Entries))
 	if err != nil {
+		s.auditStoreFailure(r, "score.replace_task", "task", idString(id), err, scoreEntriesMetadata(body.Entries, 0))
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "score.replace_task", EntityType: "task", EntityID: idString(id),
+		Summary:  fmt.Sprintf("admin replaced task #%d scores (%d entry)", id, n),
+		Metadata: scoreEntriesMetadata(body.Entries, n),
+	})
 	writeJSON(w, http.StatusOK, map[string]int{"created": n})
 }
 
@@ -351,9 +439,14 @@ func (s *Server) handleDeleteScore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.st.DeleteScore(r.Context(), id); err != nil {
+		s.auditStoreFailure(r, "score.delete", "score", idString(id), err, nil)
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "score.delete", EntityType: "score", EntityID: idString(id),
+		Summary: fmt.Sprintf("admin deleted score #%d", id),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -469,15 +562,18 @@ func (s *Server) handleImportScores(w http.ResponseWriter, r *http.Request) {
 
 	header, err := reader.Read()
 	if err == io.EOF {
+		s.audit(r, auditEvent{Action: "score.import", EntityType: "score", Summary: "admin failed to import scores: csv header row is required", Outcome: "failure"})
 		writeError(w, http.StatusBadRequest, "csv header row is required")
 		return
 	}
 	if err != nil {
+		s.audit(r, auditEvent{Action: "score.import", EntityType: "score", Summary: "admin failed to import scores: invalid csv", Outcome: "failure"})
 		writeError(w, http.StatusBadRequest, "invalid csv: "+err.Error())
 		return
 	}
 	cols, problem := resolveColumns(header)
 	if problem != "" {
+		s.audit(r, auditEvent{Action: "score.import", EntityType: "score", Summary: "admin failed to import scores: " + problem, Outcome: "failure"})
 		writeError(w, http.StatusBadRequest, problem)
 		return
 	}
@@ -610,9 +706,15 @@ func (s *Server) handleImportScores(w http.ResponseWriter, r *http.Request) {
 
 	created, err := s.st.CreateScores(r.Context(), valid)
 	if err != nil {
+		s.auditStoreFailure(r, "score.import", "score", "", err, map[string]any{"created": 0, "skipped": len(skipped)})
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "score.import", EntityType: "score",
+		Summary:  fmt.Sprintf("admin imported %d score(s) from CSV (%d skipped)", created, len(skipped)),
+		Metadata: map[string]any{"created": created, "skipped": len(skipped)},
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"created": created, "skipped": skipped})
 }
 
@@ -745,9 +847,11 @@ func (s *Server) handleUploadPersonPhoto(w http.ResponseWriter, r *http.Request)
 	}
 	data, mime, ok := s.readPhotoUpload(w, r)
 	if !ok {
+		s.audit(r, auditEvent{Action: "person.photo.upload", EntityType: "person", EntityID: idString(id), Summary: fmt.Sprintf("admin failed to upload photo for person #%d", id), Outcome: "failure"})
 		return
 	}
 	if err := s.st.SetPersonPhoto(id, mime, data); err != nil {
+		s.auditStoreFailure(r, "person.photo.upload", "person", idString(id), err, nil)
 		respondError(w, err)
 		return
 	}
@@ -756,6 +860,11 @@ func (s *Server) handleUploadPersonPhoto(w http.ResponseWriter, r *http.Request)
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "person.photo.upload", EntityType: "person", EntityID: idString(id),
+		Summary:  fmt.Sprintf("admin uploaded photo for person #%d (%s)", id, p.Name),
+		Metadata: map[string]any{"mime": mime, "bytes": len(data)},
+	})
 	writeJSON(w, http.StatusOK, p)
 }
 
@@ -766,9 +875,11 @@ func (s *Server) handleUploadTeamPhoto(w http.ResponseWriter, r *http.Request) {
 	}
 	data, mime, ok := s.readPhotoUpload(w, r)
 	if !ok {
+		s.audit(r, auditEvent{Action: "team.photo.upload", EntityType: "team", EntityID: idString(id), Summary: fmt.Sprintf("admin failed to upload photo for team #%d", id), Outcome: "failure"})
 		return
 	}
 	if err := s.st.SetTeamPhoto(id, mime, data); err != nil {
+		s.auditStoreFailure(r, "team.photo.upload", "team", idString(id), err, nil)
 		respondError(w, err)
 		return
 	}
@@ -777,6 +888,11 @@ func (s *Server) handleUploadTeamPhoto(w http.ResponseWriter, r *http.Request) {
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "team.photo.upload", EntityType: "team", EntityID: idString(id),
+		Summary:  fmt.Sprintf("admin uploaded photo for team #%d (%s)", id, t.Name),
+		Metadata: map[string]any{"mime": mime, "bytes": len(data)},
+	})
 	writeJSON(w, http.StatusOK, t)
 }
 
@@ -786,9 +902,14 @@ func (s *Server) handleDeletePersonPhoto(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.st.ClearPersonPhoto(id); err != nil {
+		s.auditStoreFailure(r, "person.photo.delete", "person", idString(id), err, nil)
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "person.photo.delete", EntityType: "person", EntityID: idString(id),
+		Summary: fmt.Sprintf("admin deleted photo for person #%d", id),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -798,9 +919,14 @@ func (s *Server) handleDeleteTeamPhoto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.st.ClearTeamPhoto(id); err != nil {
+		s.auditStoreFailure(r, "team.photo.delete", "team", idString(id), err, nil)
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "team.photo.delete", EntityType: "team", EntityID: idString(id),
+		Summary: fmt.Sprintf("admin deleted photo for team #%d", id),
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -822,8 +948,14 @@ func (s *Server) handleUpdateUmami(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := s.st.UpdateUmamiSettings(r.Context(), body)
 	if err != nil {
+		s.auditStoreFailure(r, "umami.update", "settings", "umami", err, nil)
 		respondError(w, err)
 		return
 	}
+	s.audit(r, auditEvent{
+		Action: "umami.update", EntityType: "settings", EntityID: "umami",
+		Summary:  fmt.Sprintf("admin updated Umami analytics settings (enabled=%t)", u.Enabled),
+		Metadata: map[string]any{"enabled": u.Enabled, "trackerUrl": u.TrackerURL, "websiteId": u.WebsiteID, "enableAdminTracking": u.EnableAdminTracking},
+	})
 	writeJSON(w, http.StatusOK, u)
 }

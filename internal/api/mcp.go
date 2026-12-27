@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"taskmaster/internal/store"
@@ -144,12 +145,142 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("MCP-Protocol-Version", mcpNegotiateProtocol(req))
 	w.Header().Set("Cache-Control", "no-store")
 
+	auditTool, auditArgs := mcpWriteToolCall(req)
 	result, rpcErr := s.mcpDispatch(r.Context(), req)
+	if auditTool != "" {
+		success := rpcErr == nil
+		if m, ok := result.(map[string]any); ok {
+			if isErr, _ := m["isError"].(bool); isErr {
+				success = false
+			}
+		}
+		s.recordMCPAudit(r, auditTool, auditArgs, success)
+	}
 	if rpcErr != nil {
 		writeJSON(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: rpcErr})
 		return
 	}
 	writeJSON(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result})
+}
+
+// mcpWriteToolCall reports the write tool and safe parsed arguments for a
+// JSON-RPC tools/call request, or empty when the call is read-only.
+func mcpWriteToolCall(req rpcRequest) (string, map[string]any) {
+	if req.Method != "tools/call" {
+		return "", nil
+	}
+	var params struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(req.Params, &params); err != nil {
+		return "", nil
+	}
+	if !mcpWriteToolExists(params.Name) {
+		return "", nil
+	}
+	args := map[string]any{}
+	if len(params.Arguments) > 0 {
+		_ = json.Unmarshal(params.Arguments, &args)
+	}
+	return params.Name, args
+}
+
+func mcpAuditAction(tool string) (action, entityType string) {
+	switch tool {
+	case "create_person":
+		return "person.create", "person"
+	case "update_person":
+		return "person.update", "person"
+	case "delete_person":
+		return "person.delete", "person"
+	case "create_team":
+		return "team.create", "team"
+	case "update_team":
+		return "team.update", "team"
+	case "delete_team":
+		return "team.delete", "team"
+	case "create_episode":
+		return "episode.create", "episode"
+	case "update_episode":
+		return "episode.update", "episode"
+	case "delete_episode":
+		return "episode.delete", "episode"
+	case "create_task":
+		return "task.create", "task"
+	case "delete_task":
+		return "task.delete", "task"
+	case "create_scores":
+		return "score.create", "score"
+	case "replace_episode_scores":
+		return "score.replace_episode", "episode"
+	case "replace_task_scores":
+		return "score.replace_task", "task"
+	case "delete_score":
+		return "score.delete", "score"
+	case "set_ranking_tiebreak":
+		return "ranking.tiebreak.update", "settings"
+	default:
+		return "mcp." + tool, "mcp"
+	}
+}
+
+func safeMCPAuditArgs(args map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, key := range []string{
+		"id", "name", "email", "title", "memberIds", "episodeId", "taskId",
+		"personId", "teamId", "points", "entries", "tieBreak", "number", "playedOn",
+	} {
+		if v, ok := args[key]; ok {
+			out[key] = v
+		}
+	}
+	return out
+}
+
+func mcpEntityID(tool string, args map[string]any) string {
+	var raw any
+	switch tool {
+	case "replace_episode_scores":
+		raw = args["episodeId"]
+	case "replace_task_scores":
+		raw = args["taskId"]
+	default:
+		raw = args["id"]
+		if raw == nil {
+			raw = args["episodeId"]
+		}
+		if raw == nil {
+			raw = args["taskId"]
+		}
+	}
+	switch v := raw.(type) {
+	case float64:
+		return strconv.FormatInt(int64(v), 10)
+	case string:
+		return v
+	}
+	return ""
+}
+
+func (s *Server) recordMCPAudit(r *http.Request, tool string, args map[string]any, success bool) {
+	action, entityType := mcpAuditAction(tool)
+	entityID := mcpEntityID(tool, args)
+	if entityType == "settings" {
+		entityID = "ranking"
+	}
+	outcome := "success"
+	summary := fmt.Sprintf("mcp-token performed %s via MCP", tool)
+	if !success {
+		outcome = "failure"
+		summary = fmt.Sprintf("mcp-token failed %s via MCP", tool)
+	}
+	s.writeAudit(r, &auditEvent{
+		Action: action, EntityType: entityType, EntityID: entityID,
+		Summary: summary, Outcome: outcome,
+		ActorType: "api_token", ActorID: "mcp", ActorUsername: "mcp-token", ActorRole: "api_token", AuthMethod: "api_token",
+		Metadata: map[string]any{"tool": tool, "arguments": safeMCPAuditArgs(args)},
+	}, "/api/mcp", http.StatusOK)
 }
 
 // mcpSupportedLegacyProtocols lists the pre-2026 MCP revisions the initialize

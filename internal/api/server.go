@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,13 +24,14 @@ import (
 
 // Server wires the HTTP handlers to the store.
 type Server struct {
-	st       *store.Store
-	password string
-	key      []byte
-	mcpToken string
-	web      fs.FS
-	mux      *http.ServeMux
-	limiter  *loginLimiter
+	st             *store.Store
+	password       string
+	key            []byte
+	mcpToken       string
+	web            fs.FS
+	mux            *http.ServeMux
+	limiter        *loginLimiter
+	trustedProxies []*net.IPNet
 }
 
 // Version is reported by GET /api/version. main sets it from main.Version.
@@ -38,20 +40,21 @@ var Version = "dev"
 // New builds a Server. web is the embedded filesystem rooted at web/.
 func New(st *store.Store, password string, web fs.FS) *Server {
 	s := &Server{
-		st:       st,
-		password: password,
-		key:      sessionKey(password),
-		mcpToken: os.Getenv("TASKMASTER_MCP_TOKEN"),
-		web:      web,
-		mux:      http.NewServeMux(),
-		limiter:  newLoginLimiter(),
+		st:             st,
+		password:       password,
+		key:            sessionKey(password),
+		mcpToken:       os.Getenv("TASKMASTER_MCP_TOKEN"),
+		web:            web,
+		mux:            http.NewServeMux(),
+		limiter:        newLoginLimiter(),
+		trustedProxies: trustedProxiesFromEnv(),
 	}
 	s.routes()
 	return s
 }
 
 // Handler returns the root HTTP handler.
-func (s *Server) Handler() http.Handler { return s.mux }
+func (s *Server) Handler() http.Handler { return s.auditMiddleware(s.mux) }
 
 func (s *Server) routes() {
 	m := s.mux
@@ -84,6 +87,7 @@ func (s *Server) routes() {
 	m.Handle("POST /api/admin/import", s.requireAuth(http.HandlerFunc(s.handleImport)))
 	m.Handle("GET /api/admin/ranking", s.requireAuth(http.HandlerFunc(s.handleGetRanking)))
 	m.Handle("PUT /api/admin/ranking", s.requireAuth(http.HandlerFunc(s.handleUpdateRanking)))
+	m.Handle("GET /api/admin/audit", s.requireAuth(http.HandlerFunc(s.handleListAudit)))
 
 	m.Handle("GET /api/admin/people", s.requireAuth(http.HandlerFunc(s.handleListPeople)))
 	m.Handle("POST /api/admin/people", s.requireAuth(http.HandlerFunc(s.handleCreatePerson)))
@@ -510,6 +514,7 @@ var exactAPIPaths = map[string]bool{
 	"/api/admin/export":                 true,
 	"/api/admin/import":                 true,
 	"/api/admin/ranking":                true,
+	"/api/admin/audit":                  true,
 	"/api/admin/people":                 true,
 	"/api/admin/teams":                  true,
 	"/api/admin/episodes":               true,
