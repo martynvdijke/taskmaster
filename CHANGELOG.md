@@ -1,3 +1,10 @@
+# [1.13.0](https://github.com/martynvdijke/taskmaster/compare/v1.12.0...v1.13.0) (2026-12-27)
+
+
+### Features
+
+* add account and operation audit logging ([#19](https://github.com/martynvdijke/taskmaster/issues/19)) ([001d6cd](https://github.com/martynvdijke/taskmaster/commit/001d6cd598246215262f8ca4f33473ff960d8fe1))
+
 # [1.12.0](https://github.com/martynvdijke/taskmaster/compare/v1.11.0...v1.12.0) (2026-12-25)
 
 
